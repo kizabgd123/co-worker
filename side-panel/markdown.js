@@ -202,6 +202,7 @@ function extractFencedCodeBlocks(text) {
   let fenceChar = '';
   let fenceLen = 0;
   let fenceLang = '';
+  let fenceFilepath = '';
   let fenceLines = [];
 
   for (const line of lines) {
@@ -211,7 +212,10 @@ function extractFencedCodeBlocks(text) {
         inFence = true;
         fenceChar = openMatch[1][0];
         fenceLen = openMatch[1].length;
-        fenceLang = openMatch[2].trim().split(/\s+/)[0] || '';
+        const info = openMatch[2].trim().split(/\s+/)[0] || '';
+        const colonIdx = info.indexOf(':');
+        fenceLang = colonIdx !== -1 ? info.slice(0, colonIdx) : info;
+        fenceFilepath = colonIdx !== -1 ? info.slice(colonIdx + 1).trim() : '';
         fenceLines = [];
         continue;
       }
@@ -225,15 +229,18 @@ function extractFencedCodeBlocks(text) {
     const closeMatch = closeRe.exec(line);
     if (closeMatch && closeMatch[1].length >= fenceLen) {
       const idx = codeBlocks.length;
+      const bodyCode = fenceLines.join('\n').replace(/^\n+|\n+$/g, '');
       codeBlocks.push({
         lang: fenceLang,
-        code: fenceLines.join('\n').replace(/^\n+|\n+$/g, '')
+        filepath: fenceFilepath,
+        code: bodyCode
       });
       outLines.push(`\u0000CB_${idx}\u0000`);
       inFence = false;
       fenceChar = '';
       fenceLen = 0;
       fenceLang = '';
+      fenceFilepath = '';
       fenceLines = [];
       continue;
     }
@@ -246,6 +253,7 @@ function extractFencedCodeBlocks(text) {
     const idx = codeBlocks.length;
     codeBlocks.push({
       lang: fenceLang,
+      filepath: fenceFilepath,
       code: fenceLines.join('\n').replace(/^\n+|\n+$/g, '')
     });
     outLines.push(`\u0000CB_${idx}\u0000`);
@@ -520,7 +528,10 @@ export function mdToHtml(rawText) {
     const item = codeBlocks[Number(idx)];
     if (!item) return '';
     const displayLang = item.lang || 'text';
-    return `<div class="code-block-container"><div class="code-block-header"><span class="code-lang">${escapeHtml(displayLang)}</span><button type="button" class="btn-copy-code">Kopiraj</button></div><pre><code>${highlightCode(item.code, item.lang)}</code></pre></div>`;
+    const filepathBadge = item.filepath
+      ? `<span class="code-filepath">${escapeHtml(item.filepath)}</span>`
+      : '';
+    return `<div class="code-block-container"><div class="code-block-header"><span class="code-lang">${escapeHtml(displayLang)}</span>${filepathBadge}<button type="button" class="btn-copy-code">Kopiraj</button></div><pre><code>${highlightCode(item.code, item.lang)}</code></pre></div>`;
   });
 
   return html;

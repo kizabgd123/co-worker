@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('panel.html declares all 4 accessible tabs, PromptArchitect mode, and updated Gemini 4 models without engine.js', () => {
+test('panel.html declares all 4 accessible tabs, PromptArchitect mode, and updated Gemini 4 / Antigravity models without engine.js', () => {
   const html = fs.readFileSync(path.resolve('side-panel/panel.html'), 'utf8');
   for (const id of [
     'tab-chat', 'tab-memory', 'tab-goals', 'tab-settings',
@@ -13,9 +13,13 @@ test('panel.html declares all 4 accessible tabs, PromptArchitect mode, and updat
     assert.ok(html.includes(`id="${id}"`), `Missing #${id} in panel.html`);
   }
   assert.match(html, /PromptArchitect/);
-  assert.match(html, /gemini-4-hydrogen/);
+  assert.match(html, /value="gemini-4-hydrogen"\s+selected/);
+  assert.match(html, /gemini-3\.8-flash/);
+  assert.match(html, /gemma-4-31b-it/);
+  assert.match(html, /antigravity-preview-09-2026/);
+  assert.match(html, /deep-research-preview-04-2026/);
   assert.match(html, /value="custom"/);
-  assert.doesNotMatch(html, /gemini-3\.8-flash/);
+  assert.doesNotMatch(html, /antigravity-preview-05-2026/, 'Retired 05-2026 agent must not appear in UI');
   assert.doesNotMatch(html, /\bon\w+\s*=/i, 'No inline event handlers allowed under MV3 CSP');
   assert.equal(fs.existsSync(path.resolve('side-panel/engine.js')), false, 'Legacy engine.js must be deleted');
 });
@@ -138,3 +142,47 @@ test('shouldTrackPageSnapshot skips selections and resolvePermissionRetryAction 
   assert.match(js, /shouldTrackPageSnapshot/);
 });
 
+
+
+test('V3 panel-wiring: language switcher, quick provider/model switcher, recovery banner, concise toggle, and renderAiMessageHtml', async () => {
+  const html = fs.readFileSync(path.resolve('side-panel/panel.html'), 'utf8');
+  for (const id of [
+    'select-lang', 'setting-response-style', 'toggle-concise',
+    'select-provider', 'select-quick-model', 'recovery-banner',
+    'btn-recovery-resume', 'btn-recovery-discard',
+    'setting-antigravity-key', 'setting-antigravity-model',
+    'setting-antigravity-base-model', 'group-antigravity-base',
+    'setting-ollama-cloud-key', 'setting-ollama-cloud-model',
+    'setting-mistral-key', 'setting-mistral-model',
+    'setting-openai-preset', 'btn-refresh-gemini-models',
+    'btn-refresh-ollama-cloud-models', 'btn-refresh-mistral-models'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `Missing V3 #${id} in panel.html`);
+  }
+
+  const { renderAiMessageHtml, formatBootstrapMessage } = await import('../side-panel/panel.js');
+  const aiHtml = renderAiMessageHtml('<think>Prvi korak\nDrugi korak</think>\nFinalni **odgovor**.', {
+    isStreaming: false,
+    lang: 'sr'
+  });
+  assert.match(aiHtml, /<details class="thinking-block">/);
+  assert.match(aiHtml, /<summary class="thinking-summary">/);
+  assert.doesNotMatch(aiHtml, /<summary[^>]*>.*<h[1-6]/i, 'Never place heading inside summary');
+  assert.match(aiHtml, /Prvi korak/);
+  assert.match(aiHtml, /<strong>odgovor<\/strong>/);
+
+  const streamHtml = renderAiMessageHtml('<think>Nepotpuno razmišljanje...', {
+    isStreaming: true,
+    lang: 'en'
+  });
+  assert.match(streamHtml, /<details class="thinking-block" open>/);
+  assert.match(streamHtml, /Model reasoning/);
+
+  const enBoot = formatBootstrapMessage({
+    userProfile: { name: 'Ana' },
+    workspace: { name: 'V3', goals: [], memory: [] },
+    session: { messages: [] },
+    lang: 'en'
+  });
+  assert.match(enBoot, /Welcome back, Ana/);
+});

@@ -100,3 +100,10 @@ test('code block DOM structure, nested 4-backtick fence, null/CRLF, and sentinel
   assert.equal(mdToHtml(undefined), '');
   assert.equal(escapeHtml(null), '');
 });
+
+
+test('renders lang:filepath badge safely without XSS', () => {
+  const html = mdToHtml('```js:side-panel/panel.js\nconst a = 1;\n```');
+  assert.match(html, /<span class="code-lang">js<\/span>/);
+  assert.match(html, /<span class="code-filepath">side-panel\/panel\.js<\/span>/);
+});

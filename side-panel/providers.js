@@ -1,20 +1,44 @@
 /**
- * Co-Thinker v2 — AI provajderi (Gemini 4 REST + SSE, OpenAI/Ollama, Hugging Face, Chrome Built-in AI, Offline),
- * podrška za Vision (multimodalne slike) i precizna dijagnostika grešaka.
+ * Co-Thinker v3 — Unified AI Providers Executor
+ * Podrška za: Gemini 4/3/2.5 (SSE + thought), Ollama Cloud (ollama.com), Mistral AI, Hugging Face Router,
+ * OpenAI/Lokalni serveri (Ollama, LM Studio, OpenRouter, Groq), Chrome Built-in AI (LanguageModel),
+ * Deterministički Offline i konfigurabilan Auto fallback lanac.
  */
 
 import { MENTAL_MODELS, buildSystemPrompt } from './models.js';
+import { getContextBudget } from './memory.js';
 
 const DEFAULT_TIMEOUT_MS = 45000;
+const ANTIGRAVITY_AGENT_TIMEOUT_MS = 180000;
 const MAX_STREAM_DURATION_MS = 300000;
-const MAX_HISTORY_TURNS = 10;
+const DEFAULT_HISTORY_TURNS = 10;
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_ANTIGRAVITY_AGENT = 'antigravity-preview-09-2026';
+const DEFAULT_ANTIGRAVITY_BASE_MODEL = 'gemini-4-hydrogen';
+const DEFAULT_OLLAMA_CLOUD_ENDPOINT = 'https://ollama.com';
+const DEFAULT_OLLAMA_CLOUD_MODEL = 'qwen3:32b';
+const DEFAULT_MISTRAL_MODEL = 'mistral-small-latest';
 const DEFAULT_OPENAI_ENDPOINT = 'http://localhost:11434/v1';
 const DEFAULT_OPENAI_MODEL = 'gemma2:latest';
 const DEFAULT_HF_MODEL = 'google/gemma-2-2b-it';
-const HF_CHAT_COMPLETIONS_URL = 'https://router.huggingface.co/hf-inference/v1/chat/completions';
 
-const VISION_PROVIDERS = new Set(['gemini', 'openai_compatible']);
+const INTERACTIONS_API_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const MISTRAL_CHAT_COMPLETIONS_URL = 'https://api.mistral.ai/v1/chat/completions';
+const HF_CHAT_COMPLETIONS_URL = 'https://router.huggingface.co/v1/chat/completions';
+
+const VISION_PROVIDERS = new Set(['gemini', 'antigravity', 'openai_compatible', 'ollama_cloud', 'auto']);
+
+export const SUPPORTED_PROVIDERS = Object.freeze([
+  'auto',
+  'gemini',
+  'antigravity',
+  'ollama_cloud',
+  'mistral',
+  'huggingface',
+  'openai_compatible',
+  'window_ai',
+  'deterministic'
+]);
 
 export const GEMINI_MODELS = Object.freeze([
   Object.freeze({
@@ -51,13 +75,22 @@ export const GEMINI_MODELS = Object.freeze([
 ]);
 
 /**
- * Vraća true samo za provajdere koji u ovoj implementaciji podržavaju vizuelni unos (screenshot).
+ * Vraća true samo za provajdere/modele koji podržavaju vizuelni unos (screenshot).
  */
-export function supportsVision(provider) {
+export function supportsVision(provider, settings = null) {
   if (typeof provider !== 'string' || !provider.trim()) {
     return false;
   }
-  return VISION_PROVIDERS.has(resolveProviderName(provider));
+  const resolved = resolveProviderName(provider);
+  if (resolved === 'antigravity') {
+    const agent = String(settings?.antigravityModel || '').toLowerCase();
+    return !agent.startsWith('deep-research');
+  }
+  if (resolved === 'mistral') {
+    const model = String(settings?.mistralModel || '').toLowerCase();
+    return /pixtral|vision|mistral-large-latest|mistral-small-latest|mistral-(?:large|small)-(?:25|26)/.test(model);
+  }
+  return VISION_PROVIDERS.has(resolved);
 }
 
 function resolveProviderName(rawProvider) {
@@ -65,7 +98,29 @@ function resolveProviderName(rawProvider) {
     return 'gemini';
   }
   const trimmed = rawProvider.trim();
-  return trimmed === 'colab' ? 'openai_compatible' : trimmed;
+  if (trimmed === 'colab') return 'openai_compatible';
+  if (trimmed === 'ollama') return 'ollama_cloud';
+  if (trimmed === 'agy') return 'antigravity';
+  if (trimmed === 'builtin') return 'window_ai';
+  if (trimmed === 'offline') return 'deterministic';
+  return trimmed;
+}
+
+function resolveAntigravityAgent(settings) {
+  const raw = typeof settings?.antigravityModel === 'string' ? settings.antigravityModel.trim() : '';
+  if (!raw || raw === 'antigravity-preview-05-2026') return DEFAULT_ANTIGRAVITY_AGENT;
+  return raw;
+}
+
+function resolveAntigravityBaseModel(settings) {
+  const raw = typeof settings?.antigravityBaseModel === 'string' ? settings.antigravityBaseModel.trim() : '';
+  return raw || DEFAULT_ANTIGRAVITY_BASE_MODEL;
+}
+
+function resolveAntigravityApiKey(settings) {
+  const own = typeof settings?.antigravityApiKey === 'string' ? settings.antigravityApiKey.trim() : '';
+  if (own) return own;
+  return typeof settings?.geminiApiKey === 'string' ? settings.geminiApiKey.trim() : '';
 }
 
 function resolveGeminiModel(settings) {
@@ -80,9 +135,15 @@ function resolveGeminiModel(settings) {
   return raw.replace(/^models\//i, '') || DEFAULT_GEMINI_MODEL;
 }
 
-function isGemini4OrLite35(modelId) {
+function isGeminiModernConfig(modelId) {
   const id = String(modelId || '').toLowerCase();
-  return id.startsWith('gemini-4-') || id === 'gemini-3.5-flash-lite';
+  return id.startsWith('gemini-4-')
+    || id === 'gemini-3.5-flash-lite'
+    || id === 'gemini-3.1-pro-preview'
+    || id.startsWith('gemini-3.8-')
+    || id.startsWith('gemini-3.6-')
+    || id.startsWith('gemini-3-flash')
+    || id.startsWith('gemma-4-');
 }
 
 function mapHistoryRole(rawRole, assistantRole) {
@@ -115,6 +176,22 @@ function resolveActiveModel(model) {
   return (model && typeof model === 'object') ? model : MENTAL_MODELS.Coworker;
 }
 
+function enrichContext(context, settings, provider, endpoint = '') {
+  const safe = (context && typeof context === 'object') ? context : {};
+  return {
+    ...safe,
+    provider,
+    endpoint,
+    lang: safe.lang || settings?.lang || 'sr',
+    responseStyle: safe.responseStyle || settings?.responseStyle || 'concise'
+  };
+}
+
+function getHistoryLimit(settings, provider, endpoint = '') {
+  const budget = getContextBudget(provider, settings?.responseStyle || 'concise', endpoint);
+  return budget?.maxHistoryTurns || DEFAULT_HISTORY_TURNS;
+}
+
 /**
  * Generiše deterministički offline odgovor kada je izabran offline režim.
  */
@@ -122,15 +199,43 @@ export function buildDeterministicResponse(userMessage, model, context = {}) {
   const activeModel = resolveActiveModel(model);
   const rawMsg = String(userMessage ?? '').trim();
   const truncated = rawMsg.length > 90 ? `${rawMsg.slice(0, 90)}…` : rawMsg;
+  const isEn = context?.lang === 'en';
   const pageNote = context?.pageContext?.title || context?.pageContext?.url
-    ? `\n*Zakačena stranica:* ${context.pageContext.title || context.pageContext.url}\n`
+    ? (isEn
+        ? `\n*Attached page:* ${context.pageContext.title || context.pageContext.url}\n`
+        : `\n*Zakačena stranica:* ${context.pageContext.title || context.pageContext.url}\n`)
     : '';
 
   if (activeModel.key === 'PromptArchitect') {
+    if (isEn) {
+      return [
+        `### 🎯 Prompt Architect (Offline template)`,
+        pageNote,
+        '````markdown',
+        '## Role & Goal',
+        `Specialized AI agent for task: ${truncated || 'define and complete the task'}`,
+        '',
+        '## Context & Facts',
+        '- Rely strictly on verified facts from workspace memory and active page.',
+        '',
+        '## Constraints & Rules',
+        '- Do not invent nonexistent APIs or files; report blockers clearly.',
+        '',
+        '## Steps',
+        '1. Inspect inputs and locate relevant code paths.',
+        '2. Apply minimal, clean edits.',
+        '',
+        '## Verification Criteria (Definition of Done)',
+        '- All relevant tests and syntax checks pass.',
+        '````',
+        '',
+        '*Tip:* Connect an AI provider in Settings (e.g. `gemini-4-hydrogen` or Ollama Cloud) for tailored prompts.'
+      ].join('\n');
+    }
     return [
       `### 🎯 Prompt Architect (Offline šablon)`,
       pageNote,
-      '```markdown',
+      '````markdown',
       '## Uloga i cilj',
       `Specijalizovani AI agent za zadatak: ${truncated || 'definisanje i izvršenje zadatka'}`,
       '',
@@ -146,13 +251,28 @@ export function buildDeterministicResponse(userMessage, model, context = {}) {
       '',
       '## Kriterijumi verifikacije (Definition of Done)',
       '- Svi relevantni testovi i provere sintakse prolaze bez grešaka.',
-      '```',
+      '````',
       '',
-      '*Savet:* Povežite AI provajdera u podešavanjima (npr. `gemini-4-hydrogen`) za prilagođeno generisanje i reviziju prompta.'
+      '*Savet:* Povežite AI provajdera u podešavanjima (npr. `gemini-4-hydrogen` ili Ollama Cloud) za prilagođeno generisanje i reviziju prompta.'
     ].join('\n');
   }
 
   if (activeModel.key === 'Coworker' || activeModel.name?.includes('Coworker')) {
+    if (isEn) {
+      return [
+        `### 🤝 Co-Thinker / Coworker Offline Guidance`,
+        pageNote,
+        `Analyzing your request in workspace context:`,
+        `> *"${truncated}"*`,
+        '',
+        `**Action plan:**`,
+        `1. **Define goal:** Isolate the desired outcome and acceptance check.`,
+        `2. **Break down:** Inspect -> change minimally -> verify with tests.`,
+        `3. **Next step:** Remove the primary blocker first.`,
+        '',
+        `*Tip:* Configure an API key in Settings (⚙️) for live models (Gemini, Ollama Cloud, Mistral).`
+      ].join('\n');
+    }
     return [
       `### 🤝 Co-Thinker / Coworker Rešenje`,
       pageNote,
@@ -164,11 +284,22 @@ export function buildDeterministicResponse(userMessage, model, context = {}) {
       `2. **Strukturirani pristup:** Razdvajanje problema na neposredne korake (analiza, implementacija, verifikacija).`,
       `3. **Preporučeni sledeći korak:** Fokusirajte se na eliminaciju glavne blokade.`,
       '',
-      `*Savet:* Povežite API ključ u podešavanjima (⚙️) za puni pristup modelima poput \`gemini-4-hydrogen\`.`
+      `*Savet:* Povežite API ključ u podešavanjima (⚙️) za puni pristup modelima poput \`gemini-4-hydrogen\` ili Ollama Cloud.`
     ].join('\n');
   }
 
   const questions = Array.isArray(activeModel.questions) ? activeModel.questions : [];
+  if (isEn) {
+    return [
+      `### 💡 Co-Thinker Lens: **${activeModel.name || activeModel.key}** ${activeModel.emoji || '💡'}`,
+      pageNote,
+      `Applying **${activeModel.purpose || ''}**:`,
+      '',
+      `> *"${truncated}"*`,
+      '',
+      questions.map((q) => `- ${q}`).join('\n')
+    ].join('\n');
+  }
   return [
     `### 💡 Co-Thinker Uvid: **${activeModel.name || activeModel.key}** ${activeModel.emoji || '💡'}`,
     pageNote,
@@ -232,7 +363,16 @@ function makeErrorResult({ errorCode, errorMessage, status, provider, model, sta
   return result;
 }
 
-function makeSuccessResult({ text, provider, model, startedAt, isOfflineFallback = false, visionSkippedWarning = false }) {
+function makeSuccessResult({
+  text,
+  reasoning = '',
+  provider,
+  model,
+  startedAt,
+  isOfflineFallback = false,
+  visionSkippedWarning = false,
+  attempts = undefined
+}) {
   const result = {
     ok: true,
     text,
@@ -241,8 +381,14 @@ function makeSuccessResult({ text, provider, model, startedAt, isOfflineFallback
     latencyMs: Math.max(0, Date.now() - startedAt),
     isOfflineFallback
   };
+  if (reasoning && reasoning.trim()) {
+    result.reasoning = reasoning.trim();
+  }
   if (visionSkippedWarning) {
     result.visionSkippedWarning = true;
+  }
+  if (Array.isArray(attempts) && attempts.length > 0) {
+    result.attempts = attempts;
   }
   return result;
 }
@@ -485,8 +631,12 @@ async function consumeSseResponse({
   signal,
   resetTimer,
   extractDelta,
+  extractReasoningDelta,
   extractJsonFallback,
+  extractJsonReasoningFallback,
   onToken,
+  onChunk,
+  onReasoning,
   provider,
   model,
   startedAt,
@@ -497,18 +647,22 @@ async function consumeSseResponse({
     return consumeJsonResponse({
       res,
       extractText: extractJsonFallback,
+      extractReasoning: extractJsonReasoningFallback,
       provider,
       model,
       startedAt,
       visionSkippedWarning,
       emptyMessage,
-      onToken
+      onToken,
+      onChunk,
+      onReasoning
     });
   }
 
   let sseBuffer = '';
   let rawCollected = '';
   let fullText = '';
+  let fullReasoning = '';
   let sawSseEvent = false;
   let apiError = null;
 
@@ -523,14 +677,29 @@ async function consumeSseResponse({
       : dataStr.split(/\r?\n/).map(tryParseJson).filter((p) => p.ok).map((p) => p.value);
 
     for (const item of items) {
-      if (item?.error) {
-        apiError = item.error;
+      if (item?.error || (item?.interaction?.status === 'failed' && (item?.interaction?.error || item?.interaction?.errors?.[0]))) {
+        apiError = item.error || item.interaction.error || item.interaction.errors[0];
         return;
       }
+
+      if (typeof extractReasoningDelta === 'function') {
+        const rawReas = extractReasoningDelta(item);
+        const reasDelta = typeof rawReas === 'string' ? rawReas : String(rawReas ?? '');
+        if (reasDelta) {
+          fullReasoning += reasDelta;
+          if (typeof onReasoning === 'function') {
+            onReasoning(fullReasoning);
+          }
+        }
+      }
+
       const rawDelta = extractDelta(item);
       const delta = typeof rawDelta === 'string' ? rawDelta : String(rawDelta ?? '');
       if (delta) {
         fullText += delta;
+        if (typeof onChunk === 'function') {
+          onChunk(delta);
+        }
         if (typeof onToken === 'function') {
           onToken(fullText);
         }
@@ -576,10 +745,18 @@ async function consumeSseResponse({
     if (parsed.value?.error) {
       apiError = parsed.value.error;
     } else {
+      if (typeof extractJsonReasoningFallback === 'function') {
+        const rf = extractJsonReasoningFallback(parsed.value);
+        if (rf) {
+          fullReasoning = String(rf);
+          if (typeof onReasoning === 'function') onReasoning(fullReasoning);
+        }
+      }
       const rawFallback = extractJsonFallback(parsed.value);
       fullText = typeof rawFallback === 'string' ? rawFallback : String(rawFallback ?? '');
-      if (fullText && typeof onToken === 'function') {
-        onToken(fullText);
+      if (fullText) {
+        if (typeof onChunk === 'function') onChunk(fullText);
+        if (typeof onToken === 'function') onToken(fullText);
       }
     }
   }
@@ -605,18 +782,28 @@ async function consumeSseResponse({
     });
   }
 
-  return makeSuccessResult({ text: fullText, provider, model, startedAt, visionSkippedWarning });
+  return makeSuccessResult({
+    text: fullText,
+    reasoning: fullReasoning,
+    provider,
+    model,
+    startedAt,
+    visionSkippedWarning
+  });
 }
 
 async function consumeJsonResponse({
   res,
   extractText,
+  extractReasoning,
   provider,
   model,
   startedAt,
   visionSkippedWarning = false,
   emptyMessage,
-  onToken
+  onToken,
+  onChunk,
+  onReasoning
 }) {
   const rawText = await res.text();
   const parsed = tryParseJson(rawText);
@@ -631,14 +818,22 @@ async function consumeJsonResponse({
     });
   }
 
-  if (parsed.value?.error) {
+  if (parsed.value?.error || (parsed.value?.status === 'failed' && (parsed.value?.errors?.[0] || parsed.value?.message))) {
+    const errPayload = parsed.value.error || parsed.value.errors?.[0] || { code: 500, message: parsed.value.message };
     return buildHttpError({
-      status: Number(parsed.value.error.code) || 500,
-      rawText,
+      status: Number(errPayload.code) || 500,
+      rawText: parsed.value.error ? rawText : JSON.stringify({ error: errPayload }),
       provider,
       model,
       startedAt
     });
+  }
+
+  const reasoning = typeof extractReasoning === 'function'
+    ? String(extractReasoning(parsed.value) || '').trim()
+    : '';
+  if (reasoning && typeof onReasoning === 'function') {
+    onReasoning(reasoning);
   }
 
   const text = String(extractText(parsed.value) || '').trim();
@@ -653,15 +848,18 @@ async function consumeJsonResponse({
     });
   }
 
+  if (typeof onChunk === 'function') {
+    onChunk(text);
+  }
   if (typeof onToken === 'function') {
     onToken(text);
   }
-  return makeSuccessResult({ text, provider, model, startedAt, visionSkippedWarning });
+  return makeSuccessResult({ text, reasoning, provider, model, startedAt, visionSkippedWarning });
 }
 
-function formatGeminiContents(userMessage, history = [], screenshot = null) {
+function formatGeminiContents(userMessage, history = [], screenshot = null, maxTurns = DEFAULT_HISTORY_TURNS) {
   const contents = [];
-  const recentHistory = Array.isArray(history) ? history.slice(-MAX_HISTORY_TURNS) : [];
+  const recentHistory = Array.isArray(history) ? history.slice(-maxTurns) : [];
 
   for (const h of recentHistory) {
     if (!h || typeof h.content !== 'string' || !h.content) continue;
@@ -702,6 +900,18 @@ function extractGeminiText(data) {
     .join('');
 }
 
+function extractGeminiThought(data) {
+  if (Array.isArray(data)) {
+    return data.map(extractGeminiThought).join('');
+  }
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => p && typeof p.text === 'string' && p.thought === true)
+    .map((p) => p.text)
+    .join('');
+}
+
 async function executeGemini({
   userMessage,
   model,
@@ -709,6 +919,8 @@ async function executeGemini({
   history,
   context,
   onToken,
+  onChunk,
+  onReasoning,
   scope,
   fetchImpl,
   startedAt,
@@ -737,19 +949,21 @@ async function executeGemini({
     });
   }
 
-  const useStream = !isPing && typeof onToken === 'function';
+  const useStream = !isPing && (typeof onToken === 'function' || typeof onChunk === 'function');
   const action = useStream ? 'streamGenerateContent?alt=sse' : 'generateContent';
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:${action}`;
-  const generationConfig = isGemini4OrLite35(geminiModel)
+  const generationConfig = isGeminiModernConfig(geminiModel)
     ? { maxOutputTokens: isPing ? 128 : 32768 }
     : { temperature: 0.7, maxOutputTokens: isPing ? 128 : 8192 };
 
   const screenshot = isPing ? null : parseScreenshotPayload(context?.screenshot);
+  const sysContext = enrichContext(context, settings, 'gemini');
+  const maxTurns = getHistoryLimit(settings, 'gemini');
   const body = isPing
     ? { contents: [{ role: 'user', parts: [{ text: 'Reply with: OK' }] }], generationConfig }
     : {
-        system_instruction: { parts: [{ text: buildSystemPrompt(model, context) }] },
-        contents: formatGeminiContents(userMessage, history, screenshot),
+        system_instruction: { parts: [{ text: buildSystemPrompt(model, sysContext) }] },
+        contents: formatGeminiContents(userMessage, history, screenshot, maxTurns),
         generationConfig
       };
 
@@ -777,8 +991,12 @@ async function executeGemini({
         signal: scope.signal,
         resetTimer: scope.resetTimer,
         extractDelta: extractGeminiText,
+        extractReasoningDelta: extractGeminiThought,
         extractJsonFallback: extractGeminiText,
+        extractJsonReasoningFallback: extractGeminiThought,
         onToken,
+        onChunk,
+        onReasoning,
         provider: 'gemini',
         model: geminiModel,
         startedAt,
@@ -789,6 +1007,7 @@ async function executeGemini({
     return await consumeJsonResponse({
       res,
       extractText: extractGeminiText,
+      extractReasoning: extractGeminiThought,
       provider: 'gemini',
       model: geminiModel,
       startedAt,
@@ -801,6 +1020,282 @@ async function executeGemini({
       callerSignal: null,
       provider: 'gemini',
       model: geminiModel,
+      startedAt
+    });
+  }
+}
+
+function formatInteractionsInput(userMessage, history = [], screenshot = null, maxTurns = DEFAULT_HISTORY_TURNS) {
+  const recentHistory = Array.isArray(history) ? history.slice(-maxTurns) : [];
+  const steps = [];
+
+  for (const h of recentHistory) {
+    if (!h || typeof h.content !== 'string' || !h.content) continue;
+    const stepType = mapHistoryRole(h.role, 'model_output') === 'model_output' ? 'model_output' : 'user_input';
+    if (steps.length === 0 && stepType === 'model_output') continue;
+    if (steps.length > 0 && steps[steps.length - 1].type === stepType) {
+      steps[steps.length - 1].content[0].text += `\n\n${h.content}`;
+    } else {
+      steps.push({ type: stepType, content: [{ type: 'text', text: h.content }] });
+    }
+  }
+
+  const textStr = String(userMessage ?? '');
+  if (steps.length === 0) {
+    if (screenshot) {
+      return [
+        { type: 'text', text: textStr },
+        { type: 'image', mime_type: screenshot.mimeType, data: screenshot.data }
+      ];
+    }
+    return textStr;
+  }
+
+  if (steps[steps.length - 1].type === 'user_input') {
+    steps[steps.length - 1].content[0].text += `\n\n${textStr}`;
+  } else {
+    steps.push({ type: 'user_input', content: [{ type: 'text', text: textStr }] });
+  }
+  if (screenshot) {
+    steps[steps.length - 1].content.push({
+      type: 'image',
+      mime_type: screenshot.mimeType,
+      data: screenshot.data
+    });
+  }
+  return steps;
+}
+
+function collectContentText(parts) {
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => p && typeof p.text === 'string' && (!p.type || p.type === 'text'))
+    .map((p) => p.text)
+    .join('');
+}
+
+function collectThoughtParts(parts) {
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p) => p && (typeof p.text === 'string' || typeof p.thought === 'string'))
+    .map((p) => p.text ?? p.thought ?? '')
+    .join('');
+}
+
+function extractInteractionFullText(data) {
+  if (Array.isArray(data?.steps)) {
+    return data.steps
+      .filter((s) => s?.type === 'model_output')
+      .map((s) => collectContentText(s.content))
+      .join('');
+  }
+  if (Array.isArray(data?.outputs)) {
+    return data.outputs
+      .filter((o) => o && o.type !== 'thought' && typeof o.text === 'string')
+      .map((o) => o.text)
+      .join('');
+  }
+  return '';
+}
+
+function extractInteractionFullReasoning(data) {
+  if (Array.isArray(data?.steps)) {
+    return data.steps
+      .filter((s) => s?.type === 'thought')
+      .map((s) => collectThoughtParts(s.content))
+      .join('\n')
+      .trim();
+  }
+  if (Array.isArray(data?.outputs)) {
+    return data.outputs
+      .filter((o) => o?.type === 'thought')
+      .map((o) => o.text ?? o.thought ?? '')
+      .join('\n')
+      .trim();
+  }
+  return '';
+}
+
+function extractInteractionTextDelta(item) {
+  if (item?.event_type === 'step.delta') {
+    if (item.delta?.type === 'text') return String(item.delta.text || '');
+    return '';
+  }
+  if (item?.event_type === 'content.delta' && item?.delta?.type === 'text') {
+    return String(item.delta.text || '');
+  }
+  if (item?.event_type === 'step.start' && item?.step?.type === 'model_output') {
+    return collectContentText(item.step.content);
+  }
+  if (!item?.event_type && (Array.isArray(item?.steps) || Array.isArray(item?.outputs))) {
+    return extractInteractionFullText(item);
+  }
+  return '';
+}
+
+function extractInteractionReasoningDelta(item) {
+  if (item?.event_type === 'step.delta') {
+    const dt = item.delta?.type;
+    if (dt === 'thought_summary') {
+      return String(item.delta?.content?.text ?? item.delta?.text ?? '');
+    }
+    if (dt === 'thought') {
+      return String(item.delta?.text ?? item.delta?.thought ?? item.delta?.content?.text ?? '');
+    }
+    return '';
+  }
+  if (item?.event_type === 'step.start' && item?.step?.type === 'thought') {
+    return collectThoughtParts(item.step.content);
+  }
+  return '';
+}
+
+async function executeAntigravity({
+  userMessage,
+  model,
+  settings,
+  history,
+  context,
+  onToken,
+  onChunk,
+  onReasoning,
+  scope,
+  fetchImpl,
+  startedAt,
+  isPing = false
+}) {
+  const agentId = resolveAntigravityAgent(settings);
+  const baseModel = resolveAntigravityBaseModel(settings);
+  const apiKey = resolveAntigravityApiKey(settings);
+
+  if (!apiKey) {
+    return makeErrorResult({
+      errorCode: 'missing_api_key',
+      errorMessage: 'Nedostaje Gemini API ključ za Antigravity agenta. Unesite ključ u podešavanjima.',
+      provider: 'antigravity',
+      model: agentId,
+      startedAt
+    });
+  }
+
+  if (typeof fetchImpl !== 'function') {
+    return makeErrorResult({
+      errorCode: 'network_error',
+      errorMessage: 'Fetch API nije dostupan u ovom okruženju.',
+      provider: 'antigravity',
+      model: agentId,
+      startedAt
+    });
+  }
+
+  const isDeepResearch = agentId.toLowerCase().startsWith('deep-research');
+  const useStream = !isPing && (typeof onToken === 'function' || typeof onChunk === 'function');
+  const screenshot = (!isPing && !isDeepResearch) ? parseScreenshotPayload(context?.screenshot) : null;
+  const visionSkippedWarning = !isPing && isDeepResearch && hasScreenshotContext(context);
+  const sysContext = enrichContext(context, settings, 'antigravity');
+  const maxTurns = getHistoryLimit(settings, 'antigravity');
+
+  const agentConfig = isDeepResearch
+    ? { type: 'deep-research', thinking_summaries: 'auto' }
+    : { type: 'antigravity', model: baseModel };
+
+  const body = isPing
+    ? {
+        agent: agentId,
+        input: 'Reply with: OK',
+        ...(isDeepResearch ? { background: true } : { environment: 'remote' }),
+        agent_config: agentConfig
+      }
+    : {
+        agent: agentId,
+        input: formatInteractionsInput(userMessage, history, screenshot, maxTurns),
+        system_instruction: buildSystemPrompt(model, sysContext),
+        ...(isDeepResearch ? { background: true } : { environment: 'remote' }),
+        agent_config: agentConfig,
+        ...(useStream ? { stream: true } : {})
+      };
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'Api-Revision': '2026-05-20',
+    'x-goog-api-key': apiKey,
+    ...(useStream ? { Accept: 'text/event-stream' } : {})
+  };
+
+  const emptyMessage = 'Antigravity agent nije vratio tekst (odgovor je prazan ili prekinut).';
+
+  try {
+    const res = await fetchImpl(INTERACTIONS_API_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: scope.signal
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return buildHttpError({ status: res.status, rawText: errText, provider: 'antigravity', model: agentId, startedAt });
+    }
+
+    if (useStream) {
+      return await consumeSseResponse({
+        res,
+        signal: scope.signal,
+        resetTimer: scope.resetTimer,
+        extractDelta: extractInteractionTextDelta,
+        extractReasoningDelta: extractInteractionReasoningDelta,
+        extractJsonFallback: extractInteractionFullText,
+        extractJsonReasoningFallback: extractInteractionFullReasoning,
+        onToken,
+        onChunk,
+        onReasoning,
+        provider: 'antigravity',
+        model: agentId,
+        startedAt,
+        visionSkippedWarning,
+        emptyMessage
+      });
+    }
+
+    if (isPing && isDeepResearch) {
+      const rawText = await res.text();
+      const parsed = tryParseJson(rawText);
+      if (parsed.ok && parsed.value?.id && (parsed.value.status === 'in_progress' || parsed.value.status === 'completed')) {
+        if (parsed.value.status === 'in_progress') {
+          try {
+            await fetchImpl(`${INTERACTIONS_API_URL}/${encodeURIComponent(parsed.value.id)}:cancel`, {
+              method: 'POST',
+              headers: {
+                'Api-Revision': '2026-05-20',
+                'x-goog-api-key': apiKey
+              }
+            });
+          } catch {
+            // Najbolji napor otkazivanja ping posla
+          }
+        }
+        return makeSuccessResult({ text: 'OK', provider: 'antigravity', model: agentId, startedAt });
+      }
+      return buildHttpError({ status: 500, rawText, provider: 'antigravity', model: agentId, startedAt });
+    }
+
+    return await consumeJsonResponse({
+      res,
+      extractText: extractInteractionFullText,
+      extractReasoning: extractInteractionFullReasoning,
+      provider: 'antigravity',
+      model: agentId,
+      startedAt,
+      visionSkippedWarning,
+      emptyMessage
+    });
+  } catch (err) {
+    return buildCaughtError({
+      err,
+      abortReason: scope.getAbortReason(),
+      callerSignal: null,
+      provider: 'antigravity',
+      model: agentId,
       startedAt
     });
   }
@@ -820,13 +1315,15 @@ function resolveOpenAICompletionsUrl(rawEndpoint) {
   return { url, displayEndpoint: trimmed };
 }
 
-function buildOpenAIMessages({ userMessage, model, history, context, attachImage, isPing }) {
+function buildOpenAIMessages({ userMessage, model, history, context, settings, provider, endpoint, attachImage, isPing }) {
   if (isPing) {
     return [{ role: 'user', content: 'Reply with: OK' }];
   }
 
-  const messages = [{ role: 'system', content: buildSystemPrompt(model, context) }];
-  const recentHistory = Array.isArray(history) ? history.slice(-MAX_HISTORY_TURNS) : [];
+  const sysContext = enrichContext(context, settings, provider, endpoint);
+  const maxTurns = getHistoryLimit(settings, provider, endpoint);
+  const messages = [{ role: 'system', content: buildSystemPrompt(model, sysContext) }];
+  const recentHistory = Array.isArray(history) ? history.slice(-maxTurns) : [];
   for (const h of recentHistory) {
     if (!h || typeof h.content !== 'string' || !h.content) continue;
     messages.push({ role: mapHistoryRole(h.role, 'assistant'), content: h.content });
@@ -848,11 +1345,29 @@ function buildOpenAIMessages({ userMessage, model, history, context, attachImage
   return messages;
 }
 
+function normalizeContentPart(val) {
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) return val.map((p) => p?.text || '').join('');
+  return '';
+}
+
 function extractChatCompletionDelta(data) {
   if (!data || typeof data !== 'object') return '';
-  return data.choices?.[0]?.delta?.content
-    ?? data.choices?.[0]?.message?.content
-    ?? data.message?.content
+  return normalizeContentPart(data.choices?.[0]?.delta?.content)
+    || normalizeContentPart(data.choices?.[0]?.message?.content)
+    || normalizeContentPart(data.message?.content)
+    || '';
+}
+
+function extractChatCompletionReasoningDelta(data) {
+  if (!data || typeof data !== 'object') return '';
+  const delta = data.choices?.[0]?.delta;
+  const msg = data.choices?.[0]?.message;
+  return delta?.reasoning_content
+    ?? delta?.reasoning
+    ?? msg?.reasoning_content
+    ?? msg?.reasoning
+    ?? data.message?.thinking
     ?? '';
 }
 
@@ -861,11 +1376,17 @@ function extractChatCompletionFull(data) {
     return data[0]?.generated_text || '';
   }
   if (!data || typeof data !== 'object') return '';
-  return data.choices?.[0]?.message?.content
-    ?? data.choices?.[0]?.text
-    ?? data.generated_text
-    ?? data.message?.content
-    ?? '';
+  return normalizeContentPart(data.choices?.[0]?.message?.content)
+    || data.choices?.[0]?.text
+    || data.generated_text
+    || normalizeContentPart(data.message?.content)
+    || '';
+}
+
+function extractChatCompletionReasoningFull(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return '';
+  const msg = data.choices?.[0]?.message;
+  return msg?.reasoning_content || msg?.reasoning || data.message?.thinking || '';
 }
 
 function isAuthLikeDetail(rawText) {
@@ -883,6 +1404,8 @@ async function executeChatCompletionsRequest({
   displayEndpoint,
   visionSkippedWarning = false,
   onToken,
+  onChunk,
+  onReasoning,
   scope,
   fetchImpl,
   startedAt
@@ -929,8 +1452,12 @@ async function executeChatCompletionsRequest({
           signal: scope.signal,
           resetTimer: scope.resetTimer,
           extractDelta: extractChatCompletionDelta,
+          extractReasoningDelta: extractChatCompletionReasoningDelta,
           extractJsonFallback: extractChatCompletionFull,
+          extractJsonReasoningFallback: extractChatCompletionReasoningFull,
           onToken,
+          onChunk,
+          onReasoning,
           provider,
           model: modelId,
           startedAt,
@@ -944,18 +1471,22 @@ async function executeChatCompletionsRequest({
       result: await consumeJsonResponse({
         res,
         extractText: extractChatCompletionFull,
+        extractReasoning: extractChatCompletionReasoningFull,
         provider,
         model: modelId,
         startedAt,
         visionSkippedWarning,
         emptyMessage,
-        onToken
+        onToken,
+        onChunk,
+        onReasoning
       })
     };
   };
 
   try {
-    let attempt = await sendAttempt(typeof onToken === 'function');
+    const wantStream = typeof onToken === 'function' || typeof onChunk === 'function';
+    let attempt = await sendAttempt(wantStream);
     if (attempt.isStreamUnsupported) {
       attempt = await sendAttempt(false);
     }
@@ -982,6 +1513,126 @@ async function executeChatCompletionsRequest({
   }
 }
 
+async function executeOllamaCloud({
+  userMessage,
+  model,
+  settings,
+  history,
+  context,
+  onToken,
+  onChunk,
+  onReasoning,
+  scope,
+  fetchImpl,
+  startedAt,
+  isPing = false
+}) {
+  const modelId = (typeof settings?.ollamaCloudModel === 'string' && settings.ollamaCloudModel.trim())
+    ? settings.ollamaCloudModel.trim()
+    : DEFAULT_OLLAMA_CLOUD_MODEL;
+  const apiKey = typeof settings?.ollamaCloudApiKey === 'string' ? settings.ollamaCloudApiKey.trim() : '';
+
+  if (!apiKey) {
+    return makeErrorResult({
+      errorCode: 'missing_api_key',
+      errorMessage: 'Nedostaje Ollama Cloud API ključ. Unesite ključ u podešavanjima.',
+      provider: 'ollama_cloud',
+      model: modelId,
+      startedAt
+    });
+  }
+
+  const baseEndpoint = (typeof settings?.ollamaCloudEndpoint === 'string' && settings.ollamaCloudEndpoint.trim())
+    ? settings.ollamaCloudEndpoint.trim().replace(/\/+$/, '').replace(/\/v1$/, '')
+    : DEFAULT_OLLAMA_CLOUD_ENDPOINT;
+  const { url, displayEndpoint } = resolveOpenAICompletionsUrl(`${baseEndpoint}/v1`);
+
+  return executeChatCompletionsRequest({
+    url,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    modelId,
+    messages: buildOpenAIMessages({
+      userMessage,
+      model,
+      history,
+      context,
+      settings,
+      provider: 'ollama_cloud',
+      endpoint: displayEndpoint,
+      attachImage: !isPing,
+      isPing
+    }),
+    maxTokens: isPing ? 32 : 4096,
+    provider: 'ollama_cloud',
+    displayEndpoint,
+    visionSkippedWarning: false,
+    onToken: isPing ? undefined : onToken,
+    onChunk: isPing ? undefined : onChunk,
+    onReasoning: isPing ? undefined : onReasoning,
+    scope,
+    fetchImpl,
+    startedAt
+  });
+}
+
+async function executeMistral({
+  userMessage,
+  model,
+  settings,
+  history,
+  context,
+  onToken,
+  onChunk,
+  onReasoning,
+  scope,
+  fetchImpl,
+  startedAt,
+  isPing = false
+}) {
+  const modelId = (typeof settings?.mistralModel === 'string' && settings.mistralModel.trim())
+    ? settings.mistralModel.trim()
+    : DEFAULT_MISTRAL_MODEL;
+  const apiKey = typeof settings?.mistralApiKey === 'string' ? settings.mistralApiKey.trim() : '';
+
+  if (!apiKey) {
+    return makeErrorResult({
+      errorCode: 'missing_api_key',
+      errorMessage: 'Nedostaje Mistral API ključ. Unesite ključ u podešavanjima.',
+      provider: 'mistral',
+      model: modelId,
+      startedAt
+    });
+  }
+
+  const canVision = supportsVision('mistral', settings);
+  return executeChatCompletionsRequest({
+    url: MISTRAL_CHAT_COMPLETIONS_URL,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    modelId,
+    messages: buildOpenAIMessages({
+      userMessage,
+      model,
+      history,
+      context,
+      settings,
+      provider: 'mistral',
+      endpoint: MISTRAL_CHAT_COMPLETIONS_URL,
+      attachImage: !isPing && canVision,
+      isPing
+    }),
+    maxTokens: isPing ? 32 : 4096,
+    provider: 'mistral',
+    displayEndpoint: MISTRAL_CHAT_COMPLETIONS_URL,
+    visionSkippedWarning: !isPing && !canVision && hasScreenshotContext(context),
+    onToken: isPing ? undefined : onToken,
+    onChunk: isPing ? undefined : onChunk,
+    onReasoning: isPing ? undefined : onReasoning,
+    scope,
+    fetchImpl,
+    startedAt
+  });
+}
+
 async function executeOpenAICompatible({
   userMessage,
   model,
@@ -989,6 +1640,8 @@ async function executeOpenAICompatible({
   history,
   context,
   onToken,
+  onChunk,
+  onReasoning,
   scope,
   fetchImpl,
   startedAt,
@@ -1023,12 +1676,24 @@ async function executeOpenAICompatible({
     url,
     headers,
     modelId,
-    messages: buildOpenAIMessages({ userMessage, model, history, context, attachImage: !isPing, isPing }),
+    messages: buildOpenAIMessages({
+      userMessage,
+      model,
+      history,
+      context,
+      settings,
+      provider: 'openai_compatible',
+      endpoint: displayEndpoint,
+      attachImage: !isPing,
+      isPing
+    }),
     maxTokens: isPing ? 32 : 4096,
     provider: 'openai_compatible',
     displayEndpoint,
     visionSkippedWarning: false,
     onToken: isPing ? undefined : onToken,
+    onChunk: isPing ? undefined : onChunk,
+    onReasoning: isPing ? undefined : onReasoning,
     scope,
     fetchImpl,
     startedAt
@@ -1042,6 +1707,8 @@ async function executeHuggingFace({
   history,
   context,
   onToken,
+  onChunk,
+  onReasoning,
   scope,
   fetchImpl,
   startedAt,
@@ -1066,19 +1733,31 @@ async function executeHuggingFace({
     url: HF_CHAT_COMPLETIONS_URL,
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     modelId,
-    messages: buildOpenAIMessages({ userMessage, model, history, context, attachImage: false, isPing }),
-    maxTokens: isPing ? 32 : 2048,
+    messages: buildOpenAIMessages({
+      userMessage,
+      model,
+      history,
+      context,
+      settings,
+      provider: 'huggingface',
+      endpoint: HF_CHAT_COMPLETIONS_URL,
+      attachImage: false,
+      isPing
+    }),
+    maxTokens: isPing ? 32 : 4096,
     provider: 'huggingface',
     displayEndpoint: HF_CHAT_COMPLETIONS_URL,
     visionSkippedWarning: !isPing && hasScreenshotContext(context),
     onToken: isPing ? undefined : onToken,
+    onChunk: isPing ? undefined : onChunk,
+    onReasoning: isPing ? undefined : onReasoning,
     scope,
     fetchImpl,
     startedAt
   });
 }
 
-async function createWindowAiSession({ systemPrompt, history, signal, isPing }) {
+async function createWindowAiSession({ systemPrompt, history, maxTurns, signal, isPing }) {
   const lmCandidate = globalThis.LanguageModel;
   const modernLm = lmCandidate !== null
     && (typeof lmCandidate === 'object' || typeof lmCandidate === 'function')
@@ -1102,9 +1781,17 @@ async function createWindowAiSession({ systemPrompt, history, signal, isPing }) 
       return { errorCode: 'window_ai_unavailable', errorMessage: 'Chrome Built-in AI (LanguageModel) nije dostupan u ovom pregledaču.' };
     }
 
+    if (typeof modernLm.params === 'function') {
+      try {
+        await raceWithSignal(modernLm.params(), signal);
+      } catch {
+        // Neobavezna provera parametara
+      }
+    }
+
     const initialPrompts = [{ role: 'system', content: systemPrompt }];
     if (!isPing && Array.isArray(history)) {
-      for (const h of history.slice(-MAX_HISTORY_TURNS)) {
+      for (const h of history.slice(-maxTurns)) {
         if (!h || typeof h.content !== 'string' || !h.content) continue;
         initialPrompts.push({ role: mapHistoryRole(h.role, 'assistant'), content: h.content });
       }
@@ -1124,9 +1811,11 @@ async function createWindowAiSession({ systemPrompt, history, signal, isPing }) 
 async function executeWindowAi({
   userMessage,
   model,
+  settings,
   history,
   context,
   onToken,
+  onChunk,
   scope,
   startedAt,
   isPing = false
@@ -1136,8 +1825,10 @@ async function executeWindowAi({
   let session = null;
 
   try {
-    const systemPrompt = isPing ? 'Respond concisely.' : buildSystemPrompt(model, context);
-    const created = await createWindowAiSession({ systemPrompt, history, signal: scope.signal, isPing });
+    const sysContext = enrichContext(context, settings, 'window_ai');
+    const maxTurns = getHistoryLimit(settings, 'window_ai');
+    const systemPrompt = isPing ? 'Respond concisely.' : buildSystemPrompt(model, sysContext);
+    const created = await createWindowAiSession({ systemPrompt, history, maxTurns, signal: scope.signal, isPing });
     if (created.errorCode) {
       return makeErrorResult({
         errorCode: created.errorCode,
@@ -1149,8 +1840,9 @@ async function executeWindowAi({
     }
     session = created.session;
 
+    const wantStream = !isPing && (typeof onToken === 'function' || typeof onChunk === 'function');
     const promptInput = isPing ? 'Reply with: OK' : String(userMessage ?? '');
-    if (!isPing && typeof onToken === 'function' && typeof session?.promptStreaming === 'function') {
+    if (wantStream && typeof session?.promptStreaming === 'function') {
       const stream = session.promptStreaming(promptInput, { signal: scope.signal });
       if (stream && typeof stream.getReader === 'function') {
         let fullText = '';
@@ -1160,9 +1852,33 @@ async function executeWindowAi({
           resetTimer: scope.resetTimer,
           onChunkText: (chunk) => {
             fullText += chunk;
-            onToken(fullText);
+            onChunk?.(chunk);
+            onToken?.(fullText);
           }
         });
+        if (!fullText.trim()) {
+          return makeErrorResult({
+            errorCode: 'empty_response',
+            errorMessage: 'Chrome Built-in AI je vratio prazan odgovor.',
+            provider: 'window_ai',
+            model: modelId,
+            startedAt
+          });
+        }
+        return makeSuccessResult({ text: fullText, provider: 'window_ai', model: modelId, startedAt, visionSkippedWarning });
+      }
+      if (stream && typeof stream[Symbol.asyncIterator] === 'function') {
+        let fullText = '';
+        for await (const chunk of stream) {
+          if (scope.signal?.aborted) throw createAbortError();
+          scope.resetTimer();
+          const str = typeof chunk === 'string' ? chunk : String(chunk ?? '');
+          if (str) {
+            fullText += str;
+            onChunk?.(str);
+            onToken?.(fullText);
+          }
+        }
         if (!fullText.trim()) {
           return makeErrorResult({
             errorCode: 'empty_response',
@@ -1187,8 +1903,9 @@ async function executeWindowAi({
         startedAt
       });
     }
-    if (!isPing && typeof onToken === 'function') {
-      onToken(text);
+    if (!isPing) {
+      onChunk?.(text);
+      onToken?.(text);
     }
     return makeSuccessResult({ text, provider: 'window_ai', model: modelId, startedAt, visionSkippedWarning });
   } catch (err) {
@@ -1209,25 +1926,26 @@ async function executeWindowAi({
   }
 }
 
-async function dispatchProvider({
+async function executeSingleProvider({
+  provider,
   userMessage,
   model,
-  settings = {},
-  history = [],
-  context = {},
-  signal = undefined,
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  onToken = undefined,
-  fetchImpl = globalThis.fetch,
-  isPing = false
+  settings,
+  history,
+  context,
+  onToken,
+  onChunk,
+  onReasoning,
+  scope,
+  fetchImpl,
+  startedAt,
+  isPing
 }) {
-  const startedAt = Date.now();
-  const provider = resolveProviderName(settings?.provider);
-
   if (provider === 'deterministic') {
+    const detContext = enrichContext(context, settings, 'deterministic');
     const text = isPing
       ? 'Deterministički offline režim je aktivan (bez mrežnog poziva).'
-      : buildDeterministicResponse(userMessage, model, context);
+      : buildDeterministicResponse(userMessage, model, detContext);
     return makeSuccessResult({
       text,
       provider: 'deterministic',
@@ -1238,36 +1956,178 @@ async function dispatchProvider({
     });
   }
 
+  if (provider === 'gemini') {
+    return executeGemini({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'antigravity') {
+    return executeAntigravity({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'ollama_cloud') {
+    return executeOllamaCloud({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'mistral') {
+    return executeMistral({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'openai_compatible') {
+    return executeOpenAICompatible({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'huggingface') {
+    return executeHuggingFace({ userMessage, model, settings, history, context, onToken, onChunk, onReasoning, scope, fetchImpl, startedAt, isPing });
+  }
+  if (provider === 'window_ai') {
+    return executeWindowAi({ userMessage, model, settings, history, context, onToken, onChunk, scope, startedAt, isPing });
+  }
+
+  return makeErrorResult({
+    errorCode: 'unsupported_provider',
+    errorMessage: `Nepoznat AI provajder: "${provider}".`,
+    provider,
+    model: '',
+    startedAt
+  });
+}
+
+function isProviderConfigured(provider, settings) {
+  if (provider === 'gemini') return Boolean(settings?.geminiApiKey?.trim());
+  if (provider === 'antigravity') return Boolean(resolveAntigravityApiKey(settings));
+  if (provider === 'ollama_cloud') return Boolean(settings?.ollamaCloudApiKey?.trim());
+  if (provider === 'mistral') return Boolean(settings?.mistralApiKey?.trim());
+  if (provider === 'huggingface') return Boolean(settings?.hfToken?.trim());
+  if (provider === 'openai_compatible') return Boolean(settings?.colabEndpoint?.trim());
+  if (provider === 'window_ai') return Boolean(globalThis.LanguageModel?.create || globalThis.window?.ai?.languageModel);
+  if (provider === 'deterministic') return true;
+  return false;
+}
+
+async function dispatchProvider({
+  userMessage,
+  model,
+  settings = {},
+  history = [],
+  context = {},
+  signal = undefined,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  onToken = undefined,
+  onChunk = undefined,
+  onReasoning = undefined,
+  fetchImpl = globalThis.fetch,
+  isPing = false
+}) {
+  const startedAt = Date.now();
+  const provider = resolveProviderName(settings?.provider);
+
+  if (provider === 'deterministic') {
+    return executeSingleProvider({
+      provider: 'deterministic',
+      userMessage,
+      model,
+      settings,
+      history,
+      context,
+      scope: null,
+      fetchImpl,
+      startedAt,
+      isPing
+    });
+  }
+
   if (signal?.aborted) {
+    const abortModel = provider === 'gemini'
+      ? resolveGeminiModel(settings)
+      : (provider === 'antigravity' ? resolveAntigravityAgent(settings) : '');
     return makeErrorResult({
       errorCode: 'aborted',
       errorMessage: 'Zahtev je prekinut od strane korisnika.',
       provider,
-      model: provider === 'gemini' ? resolveGeminiModel(settings) : '',
+      model: abortModel,
       startedAt
     });
   }
 
-  const scope = createRequestScope(signal, timeoutMs);
+  const effectiveTimeoutMs = (!isPing && provider === 'antigravity' && timeoutMs === DEFAULT_TIMEOUT_MS)
+    ? ANTIGRAVITY_AGENT_TIMEOUT_MS
+    : timeoutMs;
+  const scope = createRequestScope(signal, effectiveTimeoutMs);
   try {
-    let result;
-    if (provider === 'gemini') {
-      result = await executeGemini({ userMessage, model, settings, history, context, onToken, scope, fetchImpl, startedAt, isPing });
-    } else if (provider === 'openai_compatible') {
-      result = await executeOpenAICompatible({ userMessage, model, settings, history, context, onToken, scope, fetchImpl, startedAt, isPing });
-    } else if (provider === 'huggingface') {
-      result = await executeHuggingFace({ userMessage, model, settings, history, context, onToken, scope, fetchImpl, startedAt, isPing });
-    } else if (provider === 'window_ai') {
-      result = await executeWindowAi({ userMessage, model, history, context, onToken, scope, startedAt, isPing });
-    } else {
-      result = makeErrorResult({
-        errorCode: 'unsupported_provider',
-        errorMessage: `Nepoznat AI provajder: "${provider}".`,
-        provider,
+    if (provider === 'auto') {
+      const order = Array.isArray(settings?.autoFallbackOrder) && settings.autoFallbackOrder.length > 0
+        ? settings.autoFallbackOrder
+        : ['gemini', 'ollama_cloud', 'mistral', 'huggingface', 'openai_compatible', 'window_ai', 'deterministic'];
+
+      const attempts = [];
+      let lastErr = null;
+      for (const rawCandidate of order) {
+        if (scope.signal.aborted || scope.getAbortReason() === 'user_abort') {
+          return makeErrorResult({
+            errorCode: 'aborted',
+            errorMessage: 'Zahtev je prekinut od strane korisnika.',
+            provider: 'auto',
+            model: '',
+            startedAt
+          });
+        }
+        const candidate = resolveProviderName(rawCandidate);
+        if (candidate === 'auto') continue;
+        if (candidate !== 'deterministic' && !isProviderConfigured(candidate, settings)) {
+          continue;
+        }
+        const attemptRes = await executeSingleProvider({
+          provider: candidate,
+          userMessage,
+          model,
+          settings,
+          history,
+          context,
+          onToken: candidate === 'deterministic' ? undefined : onToken,
+          onChunk: candidate === 'deterministic' ? undefined : onChunk,
+          onReasoning: candidate === 'deterministic' ? undefined : onReasoning,
+          scope,
+          fetchImpl,
+          startedAt: Date.now(),
+          isPing
+        });
+        attempts.push({
+          provider: attemptRes.provider,
+          model: attemptRes.model,
+          status: attemptRes.status,
+          errorCode: attemptRes.errorCode,
+          errorMessage: attemptRes.errorMessage,
+          latencyMs: attemptRes.latencyMs,
+          ok: attemptRes.ok
+        });
+        if (attemptRes.ok) {
+          return { ...attemptRes, attempts };
+        }
+        if (attemptRes.errorCode === 'aborted' || scope.getAbortReason() === 'user_abort') {
+          return attemptRes;
+        }
+        lastErr = attemptRes;
+      }
+
+      return lastErr || makeErrorResult({
+        errorCode: 'no_provider_configured',
+        errorMessage: 'Nijedan AI provajder u Auto lancu nije podešen.',
+        provider: 'auto',
         model: '',
         startedAt
       });
     }
+
+    const result = await executeSingleProvider({
+      provider,
+      userMessage,
+      model,
+      settings,
+      history,
+      context,
+      onToken,
+      onChunk,
+      onReasoning,
+      scope,
+      fetchImpl,
+      startedAt,
+      isPing
+    });
 
     if (!result.ok && scope.getAbortReason() === 'user_abort' && result.errorCode !== 'aborted') {
       return makeErrorResult({
@@ -1285,7 +2145,7 @@ async function dispatchProvider({
 }
 
 /**
- * Poziva izabranog AI provajdera (bez duplih poziva ili tihog fallback-a pri grešci).
+ * Poziva izabranog AI provajdera (bez duplih poziva ili tihog fallback-a za eksplicitno izabranog provajdera).
  */
 export async function generateResponse({
   userMessage = '',
@@ -1296,6 +2156,8 @@ export async function generateResponse({
   signal = undefined,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   onToken = undefined,
+  onChunk = undefined,
+  onReasoning = undefined,
   fetchImpl = globalThis.fetch
 } = {}) {
   return dispatchProvider({
@@ -1307,6 +2169,8 @@ export async function generateResponse({
     signal,
     timeoutMs,
     onToken,
+    onChunk,
+    onReasoning,
     fetchImpl,
     isPing: false
   });
@@ -1330,6 +2194,8 @@ export async function testConnection({
     signal,
     timeoutMs,
     onToken: undefined,
+    onChunk: undefined,
+    onReasoning: undefined,
     fetchImpl,
     isPing: true
   });

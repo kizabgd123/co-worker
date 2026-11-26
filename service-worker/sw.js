@@ -24,8 +24,8 @@ function createDefaultLegacyState() {
 }
 
 async function ensureStateInitialized() {
-  const existing = await chrome.storage.local.get(['cothinker_v2', 'cothinker_state']);
-  if (!existing?.cothinker_v2 && !existing?.cothinker_state) {
+  const existing = await chrome.storage.local.get(['cothinker_v3', 'cothinker_v2', 'cothinker_state']);
+  if (!existing?.cothinker_v3 && !existing?.cothinker_v2 && !existing?.cothinker_state) {
     await chrome.storage.local.set({ cothinker_state: createDefaultLegacyState() });
   }
 }

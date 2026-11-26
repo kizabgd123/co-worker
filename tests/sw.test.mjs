@@ -334,16 +334,15 @@ test('pageExtractionScript handles >=3 char selection, main >= 100 char threshol
   }
 });
 
-test('manifest.json conforms to MV3 v2 constraints and permissions', () => {
+test('manifest.json conforms to MV3 v3 constraints and permissions', () => {
   const manifest = JSON.parse(fs.readFileSync(path.resolve('manifest.json'), 'utf8'));
-  assert.equal(manifest.version, '2.0.0');
+  assert.equal(manifest.version, '3.0.0');
   assert.deepEqual(manifest.background, {
     service_worker: 'service-worker/sw.js',
     type: 'module'
   });
   assert.equal(manifest.permissions.includes('alarms'), false);
-  assert.equal(manifest.permissions.includes('tabs'), false);
-  for (const perm of ['storage', 'sidePanel', 'activeTab', 'scripting', 'contextMenus']) {
+  for (const perm of ['storage', 'sidePanel', 'tabs', 'activeTab', 'scripting', 'contextMenus']) {
     assert.ok(manifest.permissions.includes(perm), `Missing permission ${perm}`);
   }
   assert.deepEqual(manifest.optional_host_permissions, ['http://*/*']);
@@ -456,9 +455,9 @@ test('service-worker/sw.js preserves user gesture on contextMenus.onClicked, rem
     assert.equal(createdMenus.every((entry) => entry.hasCallback), true);
     assert.ok(storageData.has('cothinker_state'));
 
-    // With cothinker_v2 already initialized, onStartup must not overwrite/recreate cothinker_state
+    // With cothinker_v3 (or v2) already initialized, onStartup must not overwrite/recreate cothinker_state
     storageData.delete('cothinker_state');
-    storageData.set('cothinker_v2', { version: 2 });
+    storageData.set('cothinker_v3', { schemaVersion: 3 });
     setPanelBehaviorArgs = null;
     await onStartupCb();
     assert.deepEqual(setPanelBehaviorArgs, { openPanelOnActionClick: true });

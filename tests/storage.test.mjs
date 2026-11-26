@@ -8,6 +8,7 @@ import {
   createWorkspace,
   migrateLegacyGeminiModel,
   migrateFromV1,
+  migrateFromSyncSettings,
   getActiveWorkspace,
   getActiveSession,
   addWorkspace,
@@ -27,6 +28,9 @@ function createMemoryStorage(initial = {}) {
   const db = new Map(Object.entries(initial));
   return {
     async get(keys) {
+      if (keys == null) {
+        return Object.fromEntries(db.entries());
+      }
       const list = Array.isArray(keys) ? keys : [keys];
       const out = {};
       for (const k of list) if (db.has(k)) out[k] = structuredClone(db.get(k));
@@ -38,15 +42,27 @@ function createMemoryStorage(initial = {}) {
   };
 }
 
-test('createDefaultStore returns fresh isolated references', () => {
+test('createDefaultStore and createDefaultSettings return fresh v3 references', () => {
   const a = createDefaultStore();
   const b = createDefaultStore();
   a.workspaces[a.activeWorkspaceId].goals.push({ id: 'GOAL-001', goal: 'Test' });
+  assert.equal(a.schemaVersion, 3);
   assert.equal(b.workspaces[b.activeWorkspaceId].goals.length, 0);
-  assert.equal(createDefaultSettings().geminiModel, 'gemini-4-hydrogen');
-  assert.equal(createDefaultSettings().theme, 'auto');
-  assert.equal(createDefaultSettings().autoExtractMemory, true);
-  assert.equal(createDefaultSettings().geminiCustomModel, '');
+
+  const defSettings = createDefaultSettings();
+  assert.equal(defSettings.schemaVersion, 3);
+  assert.equal(defSettings.geminiModel, 'gemini-4-hydrogen');
+  assert.equal(defSettings.antigravityApiKey, '');
+  assert.equal(defSettings.antigravityModel, 'antigravity-preview-09-2026');
+  assert.equal(defSettings.antigravityBaseModel, 'gemini-4-hydrogen');
+  assert.equal(defSettings.theme, 'auto');
+  assert.equal(defSettings.lang, 'sr');
+  assert.equal(defSettings.responseStyle, 'concise');
+  assert.equal(defSettings.autoExtractMemory, true);
+  assert.equal(defSettings.geminiCustomModel, '');
+  assert.equal(defSettings.ollamaCloudModel, 'qwen3:32b');
+  assert.equal(defSettings.mistralModel, 'mistral-small-latest');
+  assert.ok(Array.isArray(defSettings.autoFallbackOrder));
 });
 
 test('migrateLegacyGeminiModel upgrades retired models and preserves current models', () => {
@@ -91,6 +107,7 @@ test('migrateFromV1 upgrades legacy models, colab provider, history and goals sa
   const legacySettings = { provider: 'colab', geminiModel: 'gemini-3.5-pro', geminiApiKey: 'k1' };
   const { store, settings } = migrateFromV1(legacyState, legacySettings);
   const ws = store.workspaces[store.activeWorkspaceId];
+  assert.equal(store.schemaVersion, 3);
   assert.equal(store.userProfile.name, 'Marko');
   assert.equal(ws.activeProblem.title, 'Bug');
   assert.equal(ws.goals.length, 1);
@@ -102,7 +119,7 @@ test('migrateFromV1 upgrades legacy models, colab provider, history and goals sa
 
 test('migrateFromV1 handles missing, partial, or malformed inputs without throwing', () => {
   const empty = migrateFromV1(null, undefined);
-  assert.equal(empty.store.schemaVersion, 2);
+  assert.equal(empty.store.schemaVersion, 3);
   assert.equal(empty.settings.geminiModel, 'gemini-4-hydrogen');
 
   const malformed = migrateFromV1(
@@ -121,6 +138,98 @@ test('migrateFromV1 handles missing, partial, or malformed inputs without throwi
   assert.equal(ws.sessions[0].messages[0].role, 'user');
   assert.equal(ws.goals.length, 1);
   assert.equal(ws.goals[0].id, 'GOAL-001');
+});
+
+test('migrateFromSyncSettings and loadSettings migrate Downloads sync keys and v2 settings into v3', async () => {
+  const migratedSync = migrateFromSyncSettings({
+    ollamaApiKey: 'oll_live',
+    ollamaModelId: 'deepseek-r1:32b',
+    mistralApiKey: 'mst_live',
+    mistralModelId: 'mistral-large-latest',
+    hfApiToken: 'hf_live',
+    hfModelId: 'Qwen/Qwen2.5-72B-Instruct',
+    geminiApiKey: 'AIzaSync',
+    defaultModel: 'ollama',
+    theme: 'dark'
+  });
+
+  assert.equal(migratedSync.provider, 'ollama_cloud');
+  assert.equal(migratedSync.ollamaCloudApiKey, 'oll_live');
+  assert.equal(migratedSync.ollamaCloudModel, 'deepseek-r1:32b');
+  assert.equal(migratedSync.mistralApiKey, 'mst_live');
+  assert.equal(migratedSync.mistralModel, 'mistral-large-latest');
+  assert.equal(migratedSync.hfToken, 'hf_live');
+  assert.equal(migratedSync.hfModel, 'Qwen/Qwen2.5-72B-Instruct');
+  assert.equal(migratedSync.geminiApiKey, 'AIzaSync');
+  assert.equal(migratedSync.theme, 'dark');
+
+  const localMem = createMemoryStorage({
+    [STORAGE_KEYS.V2_STORE]: {
+      schemaVersion: 2,
+      userProfile: { name: 'Ana' },
+      activeWorkspaceId: 'ws_default',
+      workspaces: {
+        ws_default: {
+          id: 'ws_default',
+          name: 'Projekat X',
+          goals: [],
+          memory: [{ id: 'MEM-001', kind: 'rule', text: 'Zero build' }],
+          activeSessionId: 's1',
+          sessions: [{ id: 's1', title: 'S1', messages: [] }]
+        }
+      }
+    },
+    [STORAGE_KEYS.V2_SETTINGS]: {
+      provider: 'gemini',
+      geminiApiKey: 'AIzaV2',
+      geminiModel: 'gemini-4-argon',
+      theme: 'light'
+    }
+  });
+
+  const syncMem = createMemoryStorage({
+    ollamaApiKey: 'oll_from_sync',
+    ollamaModelId: 'qwen3:32b'
+  });
+
+  const store = await loadStore(localMem);
+  assert.equal(store.schemaVersion, 3);
+  assert.equal(store.userProfile.name, 'Ana');
+  assert.equal(getActiveWorkspace(store).memory[0].text, 'Zero build');
+
+  const settings = await loadSettings(localMem, syncMem);
+  assert.equal(settings.schemaVersion, 3);
+  assert.equal(settings.geminiApiKey, 'AIzaV2');
+  assert.equal(settings.ollamaCloudApiKey, 'oll_from_sync');
+  assert.equal(settings.lang, 'sr');
+  assert.equal(settings.responseStyle, 'concise');
+
+  // V3 explicit selections are preserved across saveSettings -> loadSettings
+  const saved = await saveSettings({
+    ...settings,
+    provider: 'antigravity',
+    lang: 'en',
+    responseStyle: 'detailed',
+    geminiModel: 'gemini-3.8-flash',
+    antigravityModel: 'deep-research-preview-04-2026',
+    antigravityBaseModel: 'gemini-4-carbon'
+  }, localMem);
+  assert.equal(saved.provider, 'antigravity');
+  assert.equal(saved.lang, 'en');
+  assert.equal(saved.responseStyle, 'detailed');
+  assert.equal(saved.geminiModel, 'gemini-3.8-flash');
+  assert.equal(saved.antigravityModel, 'deep-research-preview-04-2026');
+  assert.equal(saved.antigravityBaseModel, 'gemini-4-carbon');
+
+  const reloaded = await loadSettings(localMem);
+  assert.equal(reloaded.provider, 'antigravity');
+  assert.equal(reloaded.lang, 'en');
+  assert.equal(reloaded.geminiModel, 'gemini-3.8-flash');
+  assert.equal(reloaded.antigravityModel, 'deep-research-preview-04-2026');
+
+  // Deprecated antigravity-preview-05-2026 auto-upgrades to 09-2026
+  const upgraded = await saveSettings({ ...reloaded, antigravityModel: 'antigravity-preview-05-2026' }, localMem);
+  assert.equal(upgraded.antigravityModel, 'antigravity-preview-09-2026');
 });
 
 test('workspace and session deletion preserve at least one entry and IDs stay unique', () => {
@@ -190,7 +299,6 @@ test('upsertPageSnapshot truncates to 6000 chars, hashes deterministically, caps
   };
   ws.sessions[0].messages.push(originalMsg);
   await saveStore(store, mem);
-  // In-memory reference must not be mutated by saveStore
   assert.equal(originalMsg.attachmentsMeta[0].dataUrl, 'data:image/jpeg;base64,HUGE');
 
   const reloaded = await loadStore(mem);
@@ -199,7 +307,7 @@ test('upsertPageSnapshot truncates to 6000 chars, hashes deterministically, caps
   assert.equal(att.kind, 'screenshot');
 });
 
-test('loadStore migrates legacy cothinker_state and loadSettings/saveSettings persist v2 settings', async () => {
+test('loadStore migrates legacy cothinker_state and loadSettings/saveSettings persist v3 settings', async () => {
   const mem = createMemoryStorage({
     [STORAGE_KEYS.LEGACY_STATE]: {
       user_name: 'Ana',
@@ -215,8 +323,8 @@ test('loadStore migrates legacy cothinker_state and loadSettings/saveSettings pe
 
   const store = await loadStore(mem);
   assert.equal(store.userProfile.name, 'Ana');
-  const rawV2 = await mem.get(STORAGE_KEYS.STORE);
-  assert.equal(rawV2[STORAGE_KEYS.STORE].schemaVersion, 2);
+  const rawV3 = await mem.get(STORAGE_KEYS.STORE);
+  assert.equal(rawV3[STORAGE_KEYS.STORE].schemaVersion, 3);
 
   const settings = await loadSettings(mem);
   assert.equal(settings.provider, 'openai_compatible');

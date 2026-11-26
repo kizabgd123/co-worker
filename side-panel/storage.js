@@ -1,16 +1,41 @@
 /**
- * Co-Thinker v2 — Trajno skladište, migracija v1 -> v2 i izolacija radnih prostora.
+ * Co-Thinker v3 — Trajno skladište, migracija v1 / Downloads sync / v2 -> v3 i izolacija radnih prostora.
  */
 
 export const STORAGE_KEYS = Object.freeze({
-  STORE: 'cothinker_v2',
-  SETTINGS: 'cothinker_settings_v2',
+  STORE: 'cothinker_v3',
+  SETTINGS: 'cothinker_settings_v3',
+  RUNS: 'cothinker_v3_runs',
+  V2_STORE: 'cothinker_v2',
+  V2_SETTINGS: 'cothinker_settings_v2',
   LEGACY_STATE: 'cothinker_state',
   LEGACY_SETTINGS: 'cothinker_settings'
 });
 
 const MAX_SNAPSHOTS_PER_WORKSPACE = 10;
 const MAX_SNAPSHOT_TEXT_CHARS = 6000;
+
+const ALLOWED_PROVIDERS = new Set([
+  'auto',
+  'gemini',
+  'antigravity',
+  'ollama_cloud',
+  'mistral',
+  'huggingface',
+  'openai_compatible',
+  'window_ai',
+  'deterministic'
+]);
+
+const DEFAULT_FALLBACK_ORDER = Object.freeze([
+  'gemini',
+  'ollama_cloud',
+  'mistral',
+  'huggingface',
+  'openai_compatible',
+  'window_ai',
+  'deterministic'
+]);
 
 const LEGACY_PRO_MODELS = new Set([
   'gemini-3.5-pro',
@@ -44,6 +69,16 @@ function resolveStorageArea(storageArea) {
   }
   if (typeof chrome !== 'undefined' && chrome?.storage?.local) {
     return chrome.storage.local;
+  }
+  return null;
+}
+
+function resolveSyncArea(syncArea, customLocalPassed) {
+  if (syncArea && typeof syncArea.get === 'function') {
+    return syncArea;
+  }
+  if (!customLocalPassed && typeof chrome !== 'undefined' && chrome?.storage?.sync?.get) {
+    return chrome.storage.sync;
   }
   return null;
 }
@@ -96,6 +131,7 @@ function sanitizeStoreForSave(store) {
   if (!isPlainObject(cloned) || !isPlainObject(cloned.workspaces)) {
     return createDefaultStore();
   }
+  cloned.schemaVersion = 3;
   for (const ws of Object.values(cloned.workspaces)) {
     if (!isPlainObject(ws) || !Array.isArray(ws.sessions)) continue;
     for (const session of ws.sessions) {
@@ -109,7 +145,41 @@ function sanitizeStoreForSave(store) {
   return cloned;
 }
 
-function normalizeSettings(rawSettings) {
+function normalizeModelCatalogs(rawCatalogs) {
+  if (!isPlainObject(rawCatalogs)) return {};
+  const out = {};
+  for (const key of ['gemini', 'ollama_cloud', 'ollama_local', 'mistral', 'huggingface']) {
+    const entry = rawCatalogs[key];
+    if (!isPlainObject(entry) || !Array.isArray(entry.models)) continue;
+    const models = entry.models
+      .filter((m) => isPlainObject(m) && typeof m.id === 'string' && m.id.trim())
+      .slice(0, 200)
+      .map((m) => ({
+        id: m.id.trim(),
+        name: typeof m.name === 'string' && m.name.trim() ? m.name.trim() : m.id.trim(),
+        ...(typeof m.vision === 'boolean' ? { vision: m.vision } : {}),
+        ...(Number.isFinite(m.contextLength) ? { contextLength: m.contextLength } : {})
+      }));
+    out[key] = {
+      models,
+      fetchedAt: Number.isFinite(entry.fetchedAt) ? entry.fetchedAt : Date.now()
+    };
+  }
+  return out;
+}
+
+function normalizeProviderChoice(rawProvider) {
+  if (typeof rawProvider !== 'string' || !rawProvider.trim()) return 'gemini';
+  const trimmed = rawProvider.trim();
+  if (trimmed === 'colab') return 'openai_compatible';
+  if (trimmed === 'ollama') return 'ollama_cloud';
+  if (trimmed === 'agy') return 'antigravity';
+  if (trimmed === 'builtin') return 'window_ai';
+  if (trimmed === 'offline') return 'deterministic';
+  return ALLOWED_PROVIDERS.has(trimmed) ? trimmed : 'gemini';
+}
+
+function normalizeSettings(rawSettings, { migrateLegacyModel = false } = {}) {
   const defaults = createDefaultSettings();
   if (!isPlainObject(rawSettings)) {
     return defaults;
@@ -119,11 +189,20 @@ function normalizeSettings(rawSettings) {
   const stringFields = [
     'geminiCustomModel',
     'geminiApiKey',
+    'antigravityApiKey',
+    'antigravityModel',
+    'antigravityBaseModel',
+    'ollamaCloudApiKey',
+    'ollamaCloudModel',
+    'ollamaCloudEndpoint',
+    'mistralApiKey',
+    'mistralModel',
+    'hfModel',
+    'hfToken',
+    'openaiPreset',
     'colabEndpoint',
     'colabModel',
-    'colabToken',
-    'hfModel',
-    'hfToken'
+    'colabToken'
   ];
   for (const field of stringFields) {
     if (typeof rawSettings[field] === 'string') {
@@ -132,22 +211,51 @@ function normalizeSettings(rawSettings) {
   }
 
   if (typeof rawSettings.provider === 'string' && rawSettings.provider.trim()) {
-    const rawProvider = rawSettings.provider.trim();
-    out.provider = rawProvider === 'colab' ? 'openai_compatible' : rawProvider;
+    out.provider = normalizeProviderChoice(rawSettings.provider);
   }
 
-  out.geminiModel = migrateLegacyGeminiModel(
-    typeof rawSettings.geminiModel === 'string' ? rawSettings.geminiModel : defaults.geminiModel
-  );
+  const rawGemModel = typeof rawSettings.geminiModel === 'string' ? rawSettings.geminiModel.trim() : defaults.geminiModel;
+  const shouldMigrateGem = migrateLegacyModel || (rawSettings.schemaVersion !== 3);
+  out.geminiModel = shouldMigrateGem
+    ? migrateLegacyGeminiModel(rawGemModel)
+    : (rawGemModel || defaults.geminiModel);
+
+  // Shut-down Antigravity 05-2026 automatski prelazi na 09-2026
+  if (!out.antigravityModel?.trim() || out.antigravityModel.trim() === 'antigravity-preview-05-2026') {
+    out.antigravityModel = defaults.antigravityModel;
+  }
+  if (!out.antigravityBaseModel?.trim()) {
+    out.antigravityBaseModel = defaults.antigravityBaseModel;
+  }
 
   if (rawSettings.theme === 'light' || rawSettings.theme === 'dark' || rawSettings.theme === 'auto') {
     out.theme = rawSettings.theme;
+  }
+
+  if (rawSettings.lang === 'sr' || rawSettings.lang === 'en') {
+    out.lang = rawSettings.lang;
+  }
+
+  if (rawSettings.responseStyle === 'concise' || rawSettings.responseStyle === 'detailed') {
+    out.responseStyle = rawSettings.responseStyle;
   }
 
   if (typeof rawSettings.autoExtractMemory === 'boolean') {
     out.autoExtractMemory = rawSettings.autoExtractMemory;
   }
 
+  if (Array.isArray(rawSettings.autoFallbackOrder) && rawSettings.autoFallbackOrder.length > 0) {
+    const cleaned = rawSettings.autoFallbackOrder
+      .map((p) => normalizeProviderChoice(p))
+      .filter((p, idx, arr) => p !== 'auto' && arr.indexOf(p) === idx);
+    for (const def of DEFAULT_FALLBACK_ORDER) {
+      if (!cleaned.includes(def)) cleaned.push(def);
+    }
+    out.autoFallbackOrder = cleaned;
+  }
+
+  out.modelCatalogs = normalizeModelCatalogs(rawSettings.modelCatalogs);
+  out.schemaVersion = 3;
   return out;
 }
 
@@ -207,7 +315,7 @@ function normalizeStore(rawStore) {
     : null;
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     userProfile: { name: userName },
     activeWorkspaceId,
     workspaces
@@ -215,21 +323,35 @@ function normalizeStore(rawStore) {
 }
 
 /**
- * Vraća podrazumevana podešavanja v2.
+ * Vraća podrazumevana podešavanja v3.
  */
 export function createDefaultSettings() {
   return {
+    schemaVersion: 3,
+    lang: 'sr',
+    responseStyle: 'concise',
     provider: 'gemini',
+    autoFallbackOrder: [...DEFAULT_FALLBACK_ORDER],
     geminiModel: 'gemini-4-hydrogen',
     geminiCustomModel: '',
     geminiApiKey: '',
+    antigravityApiKey: '',
+    antigravityModel: 'antigravity-preview-09-2026',
+    antigravityBaseModel: 'gemini-4-hydrogen',
+    ollamaCloudApiKey: '',
+    ollamaCloudModel: 'qwen3:32b',
+    ollamaCloudEndpoint: 'https://ollama.com',
+    mistralApiKey: '',
+    mistralModel: 'mistral-small-latest',
+    hfModel: 'google/gemma-2-2b-it',
+    hfToken: '',
+    openaiPreset: 'ollama_local',
     colabEndpoint: 'http://localhost:11434/v1',
     colabModel: 'gemma2:latest',
     colabToken: '',
-    hfModel: 'google/gemma-2-2b-it',
-    hfToken: '',
     theme: 'auto',
-    autoExtractMemory: true
+    autoExtractMemory: true,
+    modelCatalogs: {}
   };
 }
 
@@ -270,12 +392,12 @@ export function createWorkspace(name = 'Opšti rad', id = null) {
 }
 
 /**
- * Kreira potpuno svež v2 store bez deljenih mutabilnih referenci.
+ * Kreira potpuno svež v3 store bez deljenih mutabilnih referenci.
  */
 export function createDefaultStore() {
   const defaultWorkspace = createWorkspace('Opšti rad', 'ws_default');
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     userProfile: { name: null },
     activeWorkspaceId: defaultWorkspace.id,
     workspaces: {
@@ -285,7 +407,7 @@ export function createDefaultStore() {
 }
 
 /**
- * Nadograđuje ugašene legacy Gemini model ID-eve na podržane v2 modele.
+ * Nadograđuje ugašene/stare v1/v2 Gemini model ID-eve na podržane modele prilikom migracije.
  */
 export function migrateLegacyGeminiModel(modelId) {
   if (typeof modelId !== 'string' || !modelId.trim()) {
@@ -305,7 +427,59 @@ export function migrateLegacyGeminiModel(modelId) {
 }
 
 /**
- * Bezbedno migrira v1 podatke (cothinker_state + cothinker_settings) u v2 šemu.
+ * Migrira podešavanja iz `Downloads` v1 `chrome.storage.sync` formata u `settings_v3`.
+ */
+export function migrateFromSyncSettings(syncSettings = null, baseSettings = null) {
+  const base = normalizeSettings(baseSettings || createDefaultSettings());
+  if (!isPlainObject(syncSettings)) {
+    return base;
+  }
+
+  const out = { ...base };
+  if (typeof syncSettings.geminiApiKey === 'string' && syncSettings.geminiApiKey.trim() && !out.geminiApiKey) {
+    out.geminiApiKey = syncSettings.geminiApiKey.trim();
+  }
+  if (typeof syncSettings.ollamaApiKey === 'string' && syncSettings.ollamaApiKey.trim() && !out.ollamaCloudApiKey) {
+    out.ollamaCloudApiKey = syncSettings.ollamaApiKey.trim();
+  }
+  if (typeof syncSettings.ollamaModelId === 'string' && syncSettings.ollamaModelId.trim()) {
+    out.ollamaCloudModel = syncSettings.ollamaModelId.trim();
+  }
+  if (typeof syncSettings.mistralApiKey === 'string' && syncSettings.mistralApiKey.trim() && !out.mistralApiKey) {
+    out.mistralApiKey = syncSettings.mistralApiKey.trim();
+  }
+  if (typeof syncSettings.mistralModelId === 'string' && syncSettings.mistralModelId.trim()) {
+    out.mistralModel = syncSettings.mistralModelId.trim();
+  }
+  if (typeof syncSettings.hfApiToken === 'string' && syncSettings.hfApiToken.trim() && !out.hfToken) {
+    out.hfToken = syncSettings.hfApiToken.trim();
+  }
+  if (typeof syncSettings.hfModelId === 'string' && syncSettings.hfModelId.trim()) {
+    out.hfModel = syncSettings.hfModelId.trim();
+  }
+
+  const dm = typeof syncSettings.defaultModel === 'string' ? syncSettings.defaultModel.trim() : '';
+  if (dm) {
+    if (dm === 'auto') out.provider = 'auto';
+    else if (dm === 'ollama' || dm === 'ollama_cloud') out.provider = 'ollama_cloud';
+    else if (dm === 'mistral') out.provider = 'mistral';
+    else if (dm === 'huggingface') out.provider = 'huggingface';
+    else if (dm === 'builtin' || dm === 'window_ai') out.provider = 'window_ai';
+    else if (dm === 'offline' || dm === 'deterministic') out.provider = 'deterministic';
+    else if (dm.startsWith('gemini-')) {
+      out.provider = 'gemini';
+      out.geminiModel = migrateLegacyGeminiModel(dm);
+    }
+  }
+
+  if (syncSettings.theme === 'light' || syncSettings.theme === 'dark' || syncSettings.theme === 'auto') {
+    out.theme = syncSettings.theme;
+  }
+  return out;
+}
+
+/**
+ * Bezbedno migrira v1 podatke (cothinker_state + cothinker_settings) u v3 šemu.
  */
 export function migrateFromV1(legacyState = null, legacySettings = null) {
   const store = createDefaultStore();
@@ -394,12 +568,12 @@ export function migrateFromV1(legacyState = null, legacySettings = null) {
     }
   }
 
-  const settings = normalizeSettings(legacySettings);
+  const settings = normalizeSettings(legacySettings, { migrateLegacyModel: true });
   return { store, settings };
 }
 
 /**
- * Učitava v2 store iz skladišta; ako ne postoji, automatski migrira iz v1 i čuva rezultat.
+ * Učitava v3 store iz skladišta; automatski migrira iz `cothinker_v2` ili `cothinker_state`.
  */
 export async function loadStore(storageArea = null) {
   const area = resolveStorageArea(storageArea);
@@ -412,21 +586,29 @@ export async function loadStore(storageArea = null) {
     return normalizeStore(data[STORAGE_KEYS.STORE]);
   }
 
-  const legacyData = await area.get([
+  const older = await area.get([
+    STORAGE_KEYS.V2_STORE,
     STORAGE_KEYS.LEGACY_STATE,
     STORAGE_KEYS.LEGACY_SETTINGS,
     STORAGE_KEYS.SETTINGS
   ]);
-  const hasLegacyState = isPlainObject(legacyData?.[STORAGE_KEYS.LEGACY_STATE]);
-  const hasLegacySettings = isPlainObject(legacyData?.[STORAGE_KEYS.LEGACY_SETTINGS]);
+
+  if (isPlainObject(older?.[STORAGE_KEYS.V2_STORE])) {
+    const upgraded = normalizeStore(older[STORAGE_KEYS.V2_STORE]);
+    await saveStore(upgraded, area);
+    return upgraded;
+  }
+
+  const hasLegacyState = isPlainObject(older?.[STORAGE_KEYS.LEGACY_STATE]);
+  const hasLegacySettings = isPlainObject(older?.[STORAGE_KEYS.LEGACY_SETTINGS]);
 
   if (hasLegacyState || hasLegacySettings) {
     const { store, settings } = migrateFromV1(
-      legacyData[STORAGE_KEYS.LEGACY_STATE],
-      legacyData[STORAGE_KEYS.LEGACY_SETTINGS]
+      older[STORAGE_KEYS.LEGACY_STATE],
+      older[STORAGE_KEYS.LEGACY_SETTINGS]
     );
     await saveStore(store, area);
-    if (hasLegacySettings && !isPlainObject(legacyData?.[STORAGE_KEYS.SETTINGS])) {
+    if (hasLegacySettings && !isPlainObject(older?.[STORAGE_KEYS.SETTINGS])) {
       await saveSettings(settings, area);
     }
     return store;
@@ -436,7 +618,7 @@ export async function loadStore(storageArea = null) {
 }
 
 /**
- * Čuva v2 store uz obavezno kloniranje i uklanjanje sirovih base64 dataUrl slika.
+ * Čuva v3 store uz obavezno kloniranje i uklanjanje sirovih base64 dataUrl slika.
  */
 export async function saveStore(store, storageArea = null) {
   const sanitized = sanitizeStoreForSave(store);
@@ -448,9 +630,9 @@ export async function saveStore(store, storageArea = null) {
 }
 
 /**
- * Učitava v2 podešavanja uz fallback migraciju iz v1 podešavanja.
+ * Učitava v3 podešavanja uz automatsku migraciju iz v2, v1 i Downloads `chrome.storage.sync`.
  */
-export async function loadSettings(storageArea = null) {
+export async function loadSettings(storageArea = null, syncArea = null) {
   const area = resolveStorageArea(storageArea);
   if (!area) {
     return createDefaultSettings();
@@ -461,9 +643,26 @@ export async function loadSettings(storageArea = null) {
     return normalizeSettings(data[STORAGE_KEYS.SETTINGS]);
   }
 
-  const legacyData = await area.get([STORAGE_KEYS.LEGACY_SETTINGS]);
-  if (isPlainObject(legacyData?.[STORAGE_KEYS.LEGACY_SETTINGS])) {
-    const migrated = normalizeSettings(legacyData[STORAGE_KEYS.LEGACY_SETTINGS]);
+  const older = await area.get([STORAGE_KEYS.V2_SETTINGS, STORAGE_KEYS.LEGACY_SETTINGS]);
+  let base = null;
+  if (isPlainObject(older?.[STORAGE_KEYS.V2_SETTINGS])) {
+    base = normalizeSettings(older[STORAGE_KEYS.V2_SETTINGS], { migrateLegacyModel: true });
+  } else if (isPlainObject(older?.[STORAGE_KEYS.LEGACY_SETTINGS])) {
+    base = normalizeSettings(older[STORAGE_KEYS.LEGACY_SETTINGS], { migrateLegacyModel: true });
+  }
+
+  const sync = resolveSyncArea(syncArea, Boolean(storageArea));
+  let syncData = null;
+  if (sync) {
+    try {
+      syncData = await sync.get(null);
+    } catch {
+      syncData = null;
+    }
+  }
+
+  if (base || isPlainObject(syncData)) {
+    const migrated = migrateFromSyncSettings(syncData, base || createDefaultSettings());
     await saveSettings(migrated, area);
     return migrated;
   }
@@ -472,7 +671,7 @@ export async function loadSettings(storageArea = null) {
 }
 
 /**
- * Čuva normalizovana v2 podešavanja u skladište.
+ * Čuva normalizovana v3 podešavanja u skladište.
  */
 export async function saveSettings(settings, storageArea = null) {
   const normalized = normalizeSettings(settings);

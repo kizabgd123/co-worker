@@ -1,8 +1,9 @@
 /**
- * Co-Thinker v2 — Mentalni modeli, Prompt Architect, normalizacija i precizan selektor modela.
+ * Co-Thinker v3 — Mentalni modeli, Prompt Architect (````markdown), konciznost, jezici (sr/en) i precizan selektor.
  */
 
-import { buildWorkspaceContextBlock } from './memory.js';
+import { buildWorkspaceContextBlock, getContextBudget } from './memory.js';
+import { resolveLang } from './i18n.js';
 
 export const MENTAL_MODELS = {
   Coworker: {
@@ -183,6 +184,34 @@ export const PROMPT_TEMPLATES = Object.freeze([
   })
 ]);
 
+const PROMPT_TEMPLATES_EN = Object.freeze([
+  Object.freeze({
+    id: 'agent-prompt',
+    label: '🎯 Build agent prompt',
+    modelKey: 'PromptArchitect',
+    promptPrefix: 'Write a structured, copy-ready AI agent prompt for the following task:\n'
+  }),
+  Object.freeze({
+    id: 'analyze-context',
+    label: '🔍 Analyze current page',
+    modelKey: 'Coworker',
+    promptPrefix: 'Analyze what is happening based on the attached context and propose concrete next steps:\n'
+  }),
+  Object.freeze({
+    id: 'improve-prompt',
+    label: '🔧 Improve this prompt',
+    modelKey: 'PromptArchitect',
+    promptPrefix: 'Review the draft prompt below, list concrete weaknesses, and write an improved copy-ready version:\n'
+  })
+]);
+
+/**
+ * Vraća brze šablone za izabrani jezik ('sr' | 'en').
+ */
+export function getPromptTemplates(lang = 'sr') {
+  return resolveLang(lang) === 'en' ? PROMPT_TEMPLATES_EN : PROMPT_TEMPLATES;
+}
+
 /**
  * Normalizuje tekst za podudaranje: mala slova, uklanjanje srpskih dijakritika (č, ć, ž, š, đ -> dj)
  * i sažimanje belina uz očuvanje interpunkcije.
@@ -262,32 +291,46 @@ export function selectModel(text, forcedKey = null) {
   return { key: 'Coworker', ...MENTAL_MODELS.Coworker };
 }
 
-function buildModeRule(model, modelName) {
+function buildModeRule(model, modelName, { responseStyle = 'concise', lang = 'sr' } = {}) {
+  const isEn = lang === 'en';
+  const isConcise = responseStyle !== 'detailed';
+
   if (model.key === 'Coworker' || (!model.key && modelName.includes('Coworker'))) {
-    return '2. STIL: Budi konkretan, temeljan, analitičan i praktičan ("Coworker"). Ponudi odmah rešenje, strukturirane korake ili jasan kod bez suvišnih fraza.';
+    if (isEn) {
+      return isConcise
+        ? '2. STYLE (Concise Coworker): Give direct solutions, clear code or 3-6 crisp bullet points without intros or filler.'
+        : '2. STYLE (Detailed Coworker): Provide thorough technical analysis, structured steps, edge cases, and clean code.';
+    }
+    return isConcise
+      ? '2. STIL (Sažet Coworker): Daj direktno rešenje, jasan kod ili 3–6 sažetih teza bez uvoda i suvišnih fraza.'
+      : '2. STIL (Detaljan Coworker): Konkretan, temeljan i praktičan pristup sa dubokom analizom, koracima i jasnim kodom.';
   }
 
   if (model.key === 'PromptArchitect') {
+    if (isEn) {
+      return [
+        '2. PROMPT ARCHITECT — TWO MODES (PODRŠKA ZA DVA REŽIMA RADA):',
+        '   a) Generate agent prompt: 1-2 line intro + ONE copy-ready ````markdown block containing: ## Role & Goal, ## Context & Facts, ## Constraints & Rules, ## Steps / Task, ## Verification Criteria (Definition of Done). Always wrap the outer prompt in four backticks (````markdown) if it contains inner ``` code fences.',
+        '   b) Review / Improve prompt: list 2–4 concrete flaws/missing constraints first, then provide the improved copy-ready version in ONE ````markdown block.'
+      ].join('\n');
+    }
     return [
       '2. REŽIM PROMPT ARCHITECT — PODRŠKA ZA DVA REŽIMA RADA:',
-      '   a) Generisanje prompta za agenta (od grube ideje, konteksta stranice, memorije i ciljeva): vrati kratku uvodnu napomenu i JEDAN jasan copy-ready `markdown` blok sa obaveznim sekcijama:',
-      '      - ## Uloga i cilj',
-      '      - ## Kontekst i činjenice (oslanjaj se na činjenice iz memorije projekta i aktivne stranice, bez nagađanja)',
-      '      - ## Ograničenja i pravila (obavezno ugradi relevantna `rule` pravila iz trajne memorije)',
-      '      - ## Koraci / Zadatak',
-      '      - ## Kriterijumi verifikacije (Definition of Done) (uključi merljive provere i relevantne `verification_criteria` iz aktivnih ciljeva)',
-      '   b) Revizija / Poboljšanje postojećeg prompta (kada korisnik pošalje nacrt prompta): prvo navedi 2–4 konkretne zamerke (nejasnoće, nedostajuća ograničenja, nedostatak kriterijuma verifikacije), a zatim priloži kompletnu poboljšanu verziju u jednom copy-ready `markdown` bloku sa istom strukturom.'
+      '   a) Generisanje prompta za agenta: 1–2 rečenice napomene + JEDAN copy-ready ````markdown blok (koristi 4 backtick-a spolja ako unutra ima ``` koda) sa sekcijama: ## Uloga i cilj, ## Kontekst i činjenice, ## Ograničenja i pravila (obavezno ugradi `rule` stavke iz memorije), ## Koraci / Zadatak, ## Kriterijumi verifikacije (Definition of Done).',
+      '   b) Revizija / Poboljšanje prompta: prvo navedi 2–4 konkretne zamerke (nejasnoće, nedostajuća ograničenja, nedostatak kriterijuma verifikacije), pa kompletnu poboljšanu verziju u jednom ````markdown bloku.'
     ].join('\n');
   }
 
   const questionsHint = Array.isArray(model.questions) && model.questions.length > 0
-    ? ` Vodeća pitanja: ${model.questions.join(' | ')}`
+    ? (isEn ? ` Guiding questions: ${model.questions.join(' | ')}` : ` Vodeća pitanja: ${model.questions.join(' | ')}`)
     : '';
-  return `2. PRIMENA MODELA: Primeni suštinu okvira "${modelName}" da rasvetliš skrivene pretpostavke, tačke poluge ili rizike.${questionsHint}`;
+  return isEn
+    ? `2. MODEL LENS: Apply "${modelName}" to expose hidden assumptions, leverage points, or risks.${questionsHint}`
+    : `2. PRIMENA MODELA: Primeni suštinu okvira "${modelName}" da rasvetliš skrivene pretpostavke, tačke poluge ili rizike.${questionsHint}`;
 }
 
 /**
- * Gradi sistemski prompt kombinujući ulogu modela, pravila Prompt Architect-a i kontekst radnog prostora.
+ * Gradi sažet sistemski prompt (Context Engineering redosled: uloga -> pravila -> memorija/ciljevi -> nepoverljiv kontekst stranice na kraju).
  */
 export function buildSystemPrompt(model, context = {}) {
   const activeModel = model && typeof model === 'object' ? model : MENTAL_MODELS.Coworker;
@@ -306,6 +349,10 @@ export function buildSystemPrompt(model, context = {}) {
   const modelPurpose = rawPurpose.replace(/\.+$/, '');
   const safeContext = context && typeof context === 'object' ? context : {};
 
+  const lang = resolveLang(safeContext.lang);
+  const responseStyle = safeContext.responseStyle === 'detailed' ? 'detailed' : 'concise';
+  const budget = getContextBudget(safeContext.provider, responseStyle, safeContext.endpoint);
+
   const workspaceArg = safeContext.workspace
     || (safeContext.activeProblem ? { activeProblem: safeContext.activeProblem } : null);
 
@@ -316,29 +363,44 @@ export function buildSystemPrompt(model, context = {}) {
     pageDiff: safeContext.pageDiff || null,
     hasScreenshot: Boolean(safeContext.hasScreenshot || safeContext.screenshot),
     sessionSummary: safeContext.sessionSummary || null,
-    ...(Number.isFinite(safeContext.maxMemoryChars) ? { maxMemoryChars: safeContext.maxMemoryChars } : {})
+    maxMemoryChars: Number.isFinite(safeContext.maxMemoryChars) ? safeContext.maxMemoryChars : budget.maxMemoryChars,
+    maxPageChars: Number.isFinite(safeContext.maxPageChars) ? safeContext.maxPageChars : budget.maxPageChars,
+    lang
   });
 
   const hasActiveGoals = Array.isArray(workspaceArg?.goals) && workspaceArg.goals.some((g) => g && g.status === 'pending');
-  const rules = [
-    '1. JEZIK: Uvek odgovaraj na istom jeziku na kom se korisnik obratio (ako je upit na srpskom/hrvatskom/bosanskom, odgovaraj prirodno i tečno na tom jeziku; ako je na engleskom, odgovori na engleskom).',
-    buildModeRule(mergedModel, modelName)
-  ];
+
+  const rules = lang === 'en'
+    ? [
+        '1. LANGUAGE: Always respond in natural English (unless the user explicitly writes in another language).',
+        buildModeRule(mergedModel, modelName, { responseStyle, lang })
+      ]
+    : [
+        '1. JEZIK: Odgovaraj na srpskom (ili na jeziku kojim se korisnik obratio).',
+        buildModeRule(mergedModel, modelName, { responseStyle, lang })
+      ];
 
   let nextRuleNum = 3;
   if (hasActiveGoals) {
-    rules.push(`${nextRuleNum++}. CILJEVI I VERIFIKACIJA: Proveri usklađenost predloženog rešenja sa aktivnim ciljevima i njihovim kriterijumima verifikacije.`);
+    rules.push(lang === 'en'
+      ? `${nextRuleNum++}. GOALS & VERIFICATION: Align your solution with active pending goals and their verification criteria.`
+      : `${nextRuleNum++}. CILJEVI I VERIFIKACIJA: Uskladi rešenje sa aktivnim ciljevima i njihovim kriterijumima verifikacije.`);
   }
-  rules.push(`${nextRuleNum++}. AKCIONI KORACI: Ponudi jasan, proverljiv sledeći korak ili konkretan zaključak.`);
-  rules.push(`${nextRuleNum}. FORMAT: Koristi pregledan Markdown (naslove, bullet pointe, code blokove gde je primenjivo).`);
+  rules.push(lang === 'en'
+    ? `${nextRuleNum++}. GROUNDING & ACTION: Never invent files or APIs; end with a verifiable next step.`
+    : `${nextRuleNum++}. TAČNOST I AKCIJA: Ne izmišljaj fajlove ni API-je; ponudi konkretan, proverljiv sledeći korak.`);
+  rules.push(lang === 'en'
+    ? `${nextRuleNum}. FORMAT: Clean Markdown (${responseStyle === 'concise' ? 'concise, high-signal' : 'structured depth'}).`
+    : `${nextRuleNum}. FORMAT: Pregledan Markdown (${responseStyle === 'concise' ? 'sažeto i jasno' : 'detaljna razrada'}).`);
+
+  const intro = lang === 'en'
+    ? `You are "Co-Thinker" / "Coworker", a crisp AI engineering & thinking partner.\nActive thinking lens: ${modelName} — ${modelPurpose}.`
+    : `Ti si "Coworker" / "Co-Thinker", precizan AI saradnik za analizu, kod, debagovanje i promptove.\nAktivni okvir razmišljanja: ${modelName} — ${modelPurpose}.`;
 
   const instructions = [
-    'Ti si "Coworker" / "Co-Thinker", vrhunski elitni AI asistent, digitalni partner i kognitivni sparing saradnik integrisan direktno u radno okruženje.',
-    'Pomažeš korisniku besprekorno u svim svakodnevnim zadacima: analizi problema, kodiranju, debagovanju, planiranju, sastavljanju promptova za agente, sintezi dokumenata i donošenju odluka.',
+    intro,
     '',
-    `Trenutni okvir razmišljanja: ${modelName} — ${modelPurpose}.`,
-    '',
-    'PRAVILA ZA ODGOVOR:',
+    lang === 'en' ? 'RESPONSE RULES:' : 'PRAVILA ZA ODGOVOR:',
     ...rules
   ];
 

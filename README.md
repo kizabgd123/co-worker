@@ -1,15 +1,15 @@
-# 🧠 Co-Thinker / Coworker Assistant v2
+# 🧠 Co-Thinker / Coworker Assistant v3
 
 > **Kognitivni radni prostor za Google Chrome i Chromium pregledače (Manifest V3).**  
-> *Pisanje i revizija promptova za AI agente, duboka i vizuelna analiza aktivnog taba (tekst + izmene + screenshot) i trajno, izolovano pamćenje konteksta po projektima.*
+> *Pisanje i revizija promptova za AI agente, duboka i vizuelna analiza aktivnog taba (tekst + izmene + screenshot), step-based oporavak toka razgovora i podrška za Gemini 4, Gemma 4, Antigravity / Deep Research, Ollama Cloud, Mistral AI, Hugging Face i lokalne modele.*
 
 ---
 
 ## 📑 Sadržaj
 
-1. [Šta je novo u v2.0.0](#1-šta-je-novo-u-v200)
+1. [Šta je novo u v3.0.0](#1-šta-je-novo-u-v300)
 2. [Režimi rada i Prompt Architect](#2-režimi-rada-i-prompt-architect)
-3. [Trajno pamćenje i radni prostori (Workspaces)](#3-trajno-pamćenje-i-radni-prostori-workspaces)
+3. [Trajno pamćenje, Durable Workflow i jezici (SR/EN)](#3-trajno-pamćenje-durable-workflow-i-jezici-sren)
 4. [Analiza aktivnog taba, diff i vizuelni snimak ekrana](#4-analiza-aktivnog-taba-diff-i-vizuelni-snimak-ekrana)
 5. [Podržani AI modeli i konfiguracija](#5-podržani-ai-modeli-i-konfiguracija)
 6. [Instalacija i korišćenje](#6-instalacija-i-korišćenje)
@@ -17,71 +17,65 @@
 
 ---
 
-## 1. Šta je novo u v2.0.0
+## 1. Šta je novo u v3.0.0
 
-- **Izolovani radni prostori (Workspaces) i sesije:** Odvojeni projekti sa sopstvenim sesijama, aktivnim problemom, ciljevima i trajnom memorijom (nema mešanja konteksta između projekata).
-- **Trajna memorija projekta (`🧠 Memorija`):** Pravila (`rule`), odluke (`decision`), preferencije (`preference`) i činjenice (`fact`) se sortiraju po prioritetu i automatski ubacuju u svaki prompt, uz ručno uređivanje i brzu detekciju direktiva (*„Zapamti: …“*, *„Odluka: …“*) sa `Poništi` opcijom.
-- **Sažimanje dugih razgovora:** Kada sesija pređe 12 poruka, stariji tok van poslednjih 10 poruka dobija automatski nulto-troškovni ekstraktivni sažetak (uz dugme `✨ Sažmi` za ručno AI sažimanje kada ste online).
-- **Aktivni ciljevi u promptu (`🎯 Ciljevi`):** Ciljevi i kriterijumi verifikacije mogu se dodavati, menjati, završavati i brisati, a aktivni ciljevi se automatski šalju modelu.
-- **Prompt Architect (`🎯`):** Namenski režim za generisanje i reviziju strukturisanih, copy-ready promptova za AI agente.
-- **Vizuelna i diff analiza taba (`📄` i `📸`):** Ekstrakcija do 12.000 karaktera (čuva selekcije od `>= 3` znaka, kod i greške), poređenje promena (`Δ`) pri ponovnoj analizi istog URL-a i snimanje ekrana aktivnog taba na zahtev (`captureVisibleTab`) za Gemini i OpenAI-kompatibilne vision modele.
-- **Ažurni Gemini 4 i streaming:** Podrška za `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite` i prilagođene modele, autentifikacija preko `x-goog-api-key` zaglavlja, SSE streaming u realnom vremenu sa dugmetom `■ Stop`, i iskrena dijagnostika API grešaka i `Testiraj konekciju` provere.
-- **Tamna tema, bogatiji Markdown i eksport:** Svetla/tamna/automatska tema, CSS bojenje koda, tabele, bezbedni `http(s)` linkovi i eksport razgovora u `.md` fajl.
+- **Svi aktuelni Gemini modeli + Gemma 4 + Antigravity / Deep Research:**
+  - **Google Gemini API (`v1beta`):** `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, legacy 2.5 modeli, `Custom ID` i dinamičko osvežavanje liste sa API-ja (`x-goog-api-key`).
+  - **Antigravity & Deep Research (`v1beta/interactions`):** `antigravity-preview-09-2026` (sa izborom osnovnog Gemini modela u `agent_config.model` i vision podrškom), `deep-research-preview-04-2026` i `deep-research-max-preview-04-2026` (`background: true` SSE streaming).
+- **Ollama Cloud, Mistral AI, Hugging Face i lokalni serveri:** Puna SSE streaming podrška, dinamičko listanje kataloga (`ollama.com/api/tags`, `api.mistral.ai/v1/models`, `router.huggingface.co/v1/models`, lokalni Ollama `/api/tags` i OpenAI `/v1/models`) i preseti (Ollama, LM Studio, OpenAI, OpenRouter, Groq).
+- **Brzi switcher i sažeti stil (`✂️ Sažet` / `📖 Detaljan`):** Promena provajdera, modela i dužine odgovora direktno iz zaglavlja chata, uz podesiv `Auto Fallback` lanac.
+- **Bezbedan streaming parser (`response-parser.js` + `markdown.js`):** Linearno `O(n)` razdvajanje `<think>`/`<thinking>`/`<reasoning>`, SSE `reasoning_content` i Gemini `thought` delova u sklopivi `<details>` blok, uz ugnježdene 4-backtick ograde i `lang:filepath` oznake bez zamrzavanja UI-ja.
+- **Durable Workflow (`workflow.js`):** Step-based izvršavanje sa automatskim retry/backoff mehanizmom za `429`/`5xx`, `■ Stop` prekidom i oporavkom prekinutih zahteva (`cothinker_v3_runs`).
+- **Dvojezični interfejs (`Srpski` / `English`):** Potpun prevod UI-ja, sistemskih promptova, eksportovanog Markdown-a i dijagnostike (`i18n.js`).
 
 ---
 
 ## 2. Režimi rada i Prompt Architect
 
-Pored glavnog režima **Coworker (🤝)** i 8 proverenih mentalnih modela (**Cynefin**, **5 Whys**, **Inversion**, **First Principles**, **Second-Order Thinking**, **Pareto 80/20**, **Ladder of Inference**, **OODA Loop**), ekstenzija uvodi:
+Pored glavnog režima **Coworker (🤝)** i 8 mentalnih modela (**Cynefin**, **5 Whys**, **Inversion**, **First Principles**, **Second-Order Thinking**, **Pareto 80/20**, **Ladder of Inference**, **OODA Loop**), ekstenzija nudi:
 
-- **🎯 Prompt Architect:** Pretvara grubu ideju, memoriju projekta, aktivne ciljeve i kontekst stranice u kompletan copy-ready `markdown` prompt sa sekcijama:
-  - *Uloga i cilj*
-  - *Kontekst i činjenice*
-  - *Ograničenja i pravila*
-  - *Koraci / Zadatak*
-  - *Kriterijumi verifikacije (Definition of Done)*
-- **Revizija postojećih promptova:** Kada pošaljete nacrt prompta (ili označite tekst i kliknete desni klik → *🎯 Coworker: Poboljšaj prompt za agenta*), dobijate konkretne zamerke i popravljenu verziju.
-- **Pametna auto-detekcija (`selectModel`):** Normalizuje srpske dijakritike (`č/ć/ž/š/đ`) i boduje granice reči/fraza, izbegavajući lažne pogotke poput brojeva ili podstringova.
+- **🎯 Prompt Architect:** Pretvara grubu ideju, memoriju projekta, aktivne ciljeve i kontekst stranice u kompletan copy-ready `markdown` prompt u ```` ````markdown ```` bloku (5 sekcija: *Uloga*, *Kontekst*, *Pravila*, *Koraci*, *Verifikacija*).
+- **Pametna auto-detekcija (`selectModel`):** Normalizuje srpske dijakritike (`č/ć/ž/š/đ`) i boduje fraze na granicama reči.
 
 ---
 
-## 3. Trajno pamćenje i radni prostori (Workspaces)
+## 3. Trajno pamćenje, Durable Workflow i jezici (SR/EN)
 
-- **Projekti:** Svaki radni prostor u `chrome.storage.local` (`cothinker_v2`) čuva sopstvene sesije, aktivni problem, listu ciljeva, trajnu memoriju i poslednjih 10 snapshotova stranica.
-- **Automatska migracija `v1 -> v2`:** Postojeća istorija (`cothinker_state`), ciljevi i podešavanja (`cothinker_settings`) automatski se prenose pri prvom pokretanju, uz nadogradnju zastarelih Gemini model ID-eva.
-- **Privatnost skladišta:** Slike ekrana (`screenshot`) drže se isključivo u radnoj memoriji panela i šalju se samo za sledeću poruku (nikada se ne upisuju sirovi base64 podaci u `chrome.storage.local`).
+- **Projekti i migracija (`cothinker_v3` / `cothinker_settings_v3`):** Izolovani radni prostori sa sopstvenim sesijama, ciljevima, memorijom i poslednjih 10 snapshotova stranica; automatska migracija iz `v1` (`cothinker_state`, `chrome.storage.sync`) i `v2` (`cothinker_v2`).
+- **Jezik interfejsa (`Srpski` / `English`):** Bira se u **⚙️ Podešavanja → Jezik interfejsa / Interface language** i odmah ažurira ceo panel i jezik odgovora.
+- **Privatnost:** Slike ekrana (`screenshot`) drže se isključivo u radnoj memoriji panela i nikada se ne upisuju u `chrome.storage.local`.
 
 ---
 
 ## 4. Analiza aktivnog taba, diff i vizuelni snimak ekrana
 
-- **Tastaturna prečica:** `Ctrl + Shift + K` (`Command + Shift + K` na macOS-u).
-- **Kontekstni meni (Desni klik):**
-  1. `🧠 Coworker: Analiziraj / Objasni označeno`
-  2. `🔍 Coworker: 5 Whys Root Cause analiza`
-  3. `⚡ Coworker: OODA Loop - Akcioni plan`
-  4. `🎯 Coworker: Poboljšaj prompt za agenta`
-  5. `📄 Coworker: Analiziraj celu stranicu` *(izvlači pun sadržaj kliknute stranice i prilaže ga direktno upitu)*
-- **Diff analiza (`Δ`):** Ponovni klik na `📄` nad istim URL-om računa dodate/uklonjene linije u odnosu na prethodni snimak i prosleđuje nove promene modelu.
-- **Snimak ekrana (`📸`):** Hvatanje vidljivog dela aktivnog taba isključivo na vaš klik; ako izabrani provajder ne podržava slike (`Hugging Face`, `Built-in AI`, `Offline mod`), panel jasno upozorava pre i tokom slanja.
+- **Prečica:** `Ctrl + Shift + K` (`Command + Shift + K` na macOS-u).
+- **Kontekstni meni (Desni klik):** Analiziraj označeno, 5 Whys, OODA Loop, Poboljšaj prompt, Analiziraj celu stranicu.
+- **Diff analiza (`Δ`):** Poređenje promena pri ponovnoj analizi istog URL-a.
+- **Snimak ekrana (`📸`):** Hvatanje vidljivog dela aktivnog taba (`captureVisibleTab`) uz jasnu proveru vision podrške za izabranog provajdera/model.
 
 ---
 
 ## 5. Podržani AI modeli i konfiguracija
 
-Podešavanjima pristupate u tabu **⚙️ Podešavanja**:
+Podešavanjima pristupate u tabu **⚙️ Podešavanja** (ili brzo iz chata):
 
 - **Google Gemini API** *(Preporučen + Vision)*:
   - Podrazumevani model: `gemini-4-hydrogen`
-  - Dostupni modeli: `gemini-4-argon`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite` ili slobodan unos (`custom`).
-  - API ključ sa [Google AI Studio](https://aistudio.google.com/) šalje se isključivo preko `x-goog-api-key` zaglavlja.
-- **OpenAI / Ollama / Local Server** *(Vision podržan na kompatibilnim modelima)*:
-  - Podrazumevano za Ollama: `http://localhost:11434/v1` i `gemma2:latest` (LM Studio `1234`, vLLM `8000`, OpenAI `https://api.openai.com/v1`).
-  - Za Ollama iz ekstenzije podesite CORS promenljivu okruženja: `OLLAMA_ORIGINS="chrome-extension://*"` (ili `*`).
-  - Za ne-localhost `http://` servere ekstenzija traži runtime dozvolu putem `chrome.permissions.request` direktno pri kliku na čuvanje/test.
-- **Hugging Face Inference API:** `https://router.huggingface.co/hf-inference/v1/chat/completions` (tekstualni režim).
-- **Chrome Built-in AI:** Podrška za globalni `LanguageModel` API i stariji `window.ai.languageModel`.
-- **Deterministički Offline mod:** Radi **100% lokalno bez ikakvih mrežnih poziva** — nikada ne šalje upite eksternim servisima kada je izabran.
+  - Modeli u listi: `gemini-4-hydrogen`, `gemini-4-argon`, `gemini-4-neon`, `gemini-4-carbon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, `gemma-4-31b-it`, `gemma-4-26b-a4b-it`, legacy 2.5 modeli, prilagođeni `Custom ID` i osvežavanje direktno sa `/v1beta/models`.
+  - Autentifikacija isključivo preko `x-goog-api-key` zaglavlja.
+- **Antigravity & Deep Research (`v1beta/interactions`):**
+  - `antigravity-preview-09-2026` *(sandbox + Vision + izbor osnovnog Gemini modela `gemini-4-hydrogen` / `carbon` / `argon` / `neon` / `3.8-flash` / `3.6-flash` / `3.5-flash-lite`)*, `deep-research-preview-04-2026`, `deep-research-max-preview-04-2026`.
+  - Koristi poseban ključ ili automatski preuzima već uneti Gemini API ključ.
+- **Ollama Cloud (`https://ollama.com`):**
+  - Podrazumevano `qwen3:32b`, katalog uključuje i `qwen3-coder:480b-cloud`, `deepseek-r1:32b`, `deepseek-v3.1:671b-cloud`, `gpt-oss:120b-cloud`, `gpt-oss:20b-cloud`, `gemma3:27b`, `llama3.2-vision:11b`, plus osvežavanje sa `/api/tags`.
+- **Mistral AI (`https://api.mistral.ai/v1`):**
+  - `mistral-large-latest` *(Vision)*, `mistral-small-latest` *(Vision)*, `codestral-latest`, `codestral-2501`, `open-mistral-nemo`, `pixtral-large-latest`, `pixtral-12b-2409`, plus osvežavanje sa `/v1/models`.
+- **Hugging Face Inference Router:** `https://router.huggingface.co/v1/chat/completions`.
+- **OpenAI / Lokalni Server / OpenRouter / Groq:**
+  - Brzi preseti za Ollama Lokalno (`http://localhost:11434/v1`), LM Studio, OpenAI, OpenRouter, Groq ili custom proxy.
+  - Za lokalnu Ollama konekciju podesite CORS: `OLLAMA_ORIGINS="chrome-extension://*"` (ili `*`).
+- **Chrome Built-in AI (`LanguageModel` / `window.ai`)** i **Deterministički Offline mod** (nula mrežnih poziva).
 
 ---
 
@@ -101,37 +95,33 @@ Podešavanjima pristupate u tabu **⚙️ Podešavanja**:
 
 ```text
 co-thinker-extension/
-├── manifest.json                 # Manifest V3 (v2.0.0), dozvole i prečica
+├── manifest.json                 # Manifest V3 (v3.0.0), dozvole i prečica
 ├── package.json                  # Zero-dependency ESM konfiguracija za node:test
 ├── icons/                        # PNG ikonice (16, 32, 48, 128px)
 ├── service-worker/
-│   ├── sw.js                     # Lifecycle, context menu, poruke ka tabu
+│   ├── sw.js                     # Lifecycle, context menu, poruke ka tabu i screenshot
 │   └── sw-helpers.js             # Klasifikacija tab grešaka, ekstrakcija, payload gradnja
 ├── side-panel/
-│   ├── panel.html                # Pristupačan 4-tab interfejs
-│   ├── panel.css                 # Svetla/tamna tema i tok-* syntax highlighting
-│   ├── panel.js                  # Kontroler panela, streaming, workspace/sesije
-│   ├── storage.js                # Šema v2, migracija v1->v2, CRUD i snapshot kvote
-│   ├── memory.js                 # Memorija projekta, detekcija imena, sažimanje, diff
-│   ├── models.js                 # 8 mentalnih modela + Coworker + PromptArchitect
-│   ├── providers.js              # Gemini 4, OpenAI/Ollama, HF, Built-in AI, Offline
+│   ├── panel.html                # Pristupačan 4-tab interfejs i brzi switcher modela
+│   ├── panel.css                 # Svetla/tamna tema, tok-* bojenje i <details> stilovi
+│   ├── panel.js                  # UI kontroler, streaming, recovery baner, i18n
+│   ├── i18n.js                   # Srpski (sr) i engleski (en) prevodi
+│   ├── storage.js                # Šema v3, migracija v1/sync/v2->v3, CRUD i snapshot kvote
+│   ├── memory.js                 # Prioritetna memorija, adaptivni budžet, sažimanje, diff
+│   ├── models.js                 # 10 mentalnih modela, PromptArchitect, sažet/detaljan prompt
+│   ├── catalogs.js               # Dinamički katalozi modela (Gemini, Antigravity, Ollama, Mistral, HF)
+│   ├── providers.js              # Unified executor (Gemini, Antigravity, Ollama Cloud, Mistral, HF, OpenAI, Chrome AI, Offline)
+│   ├── workflow.js               # Durable step-based workflow sa retry/backoff i oporavkom
+│   ├── response-parser.js        # Streaming-safe parser za <think>/reasoning i artefakte
 │   └── markdown.js               # XSS-bezbedan Markdown parser i CSS tokenizer
 ├── tests/                        # Automatizovani unit i wiring testovi (node:test)
 ├── docs/superpowers/             # Specifikacija dizajna i plan implementacije
 └── README.md
 ```
 
-### Bezbednost, CSP i dozvole
-
-- **Zero-build i strogi CSP:** Nema eksternih CDN skripti, nema `eval()` / `new Function()`, nema inline `on*` atributa; sav Markdown i kod prolaze kroz `escapeHtml` sanitizaciju i strogu `http:`/`https:` proveru linkova.
-- **Dozvole u `manifest.json`:**
-  - Zadržane su `storage`, `sidePanel`, `activeTab`, `scripting`, `contextMenus`; uklonjena je neiskorišćena dozvola `alarms`.
-  - **`tabs` dozvola namerno nije dodata** kako ekstenzija ne bi imala pasivan uvid u URL-ove tabova koje ne analizirate; greške pristupa internim stranicama ili neodobrenim `http://` domenima klasifikuju se tek prilikom eksplicitne akcije (`📄` / `📸`).
-  - `host_permissions` (`https://*/*`, `http://localhost/*`, `http://127.0.0.1/*`) omogućava rad sa zakačenim tabovima nakon promene aktivnog taba u Side Panelu i rad sa lokalnim AI serverima, dok se za ostale `http://*/*` adrese koristi `optional_host_permissions` uz eksplicitnu potvrdu korisnika.
-
 ### Pokretanje testova
 
-Zahteva Node.js (>= 22, verifikovano na v24.19.0) bez instalacije ikakvih paketa:
+Zahteva Node.js (>= 22) bez instalacije spoljnih paketa:
 
 ```bash
 npm test

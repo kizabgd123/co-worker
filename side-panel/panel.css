@@ -309,13 +309,23 @@ html, body {
 /* ── Model Control Bar ── */
 .model-control-bar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 5px;
   padding: 6px 10px;
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.model-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.model-control-row--provider {
+  gap: 5px;
 }
 
 .mode-select-wrap { flex: 1; min-width: 0; }
@@ -331,7 +341,24 @@ html, body {
   font-weight: 600;
   cursor: pointer;
 }
+.mode-select--compact {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 11px;
+}
 .mode-select:focus { outline: none; border-color: var(--accent); }
+
+.bar-btn--toggle {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 10.5px;
+}
+.bar-btn--toggle.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 
 .model-badge {
   display: inline-flex;
@@ -583,6 +610,60 @@ html, body {
   font-size: 10.5px;
 }
 .code-lang { color: #94a3b8; font-weight: 600; text-transform: uppercase; }
+.code-filepath {
+  color: #cbd5e1;
+  font-family: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
+  font-size: 10px;
+  margin-left: 6px;
+  margin-right: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Reasoning / Thinking Details Accordion ── */
+details.thinking-block {
+  margin-bottom: 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+}
+details.thinking-block > summary.thinking-summary {
+  padding: 5px 8px;
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-muted);
+  list-style: none;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+details.thinking-block > summary.thinking-summary::-webkit-details-marker { display: none; }
+details.thinking-block > summary.thinking-summary::before {
+  content: '▸';
+  display: inline-block;
+  transition: transform var(--transition);
+}
+details.thinking-block[open] > summary.thinking-summary::before { transform: rotate(90deg); }
+details.thinking-block > .thinking-body {
+  padding: 6px 9px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+  line-height: 1.4;
+}
+
+.label-with-action {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
 .btn-copy-code {
   background: rgb(255 255 255 / .12);
   border: none;

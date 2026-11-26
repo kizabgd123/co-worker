@@ -785,3 +785,287 @@ test('Fix Round 1 edge cases: [DONE]/comment SSE, async pending read abort, lead
     else globalThis.window = prevWin;
   }
 });
+
+
+test('V3 providers: Ollama Cloud, Mistral, HF Router v1, Gemini thought streaming, AsyncIterable LM, and Auto fallback', async () => {
+  const encoder = new TextEncoder();
+
+  // 1. Ollama Cloud SSE with reasoning_content + vision image_url
+  let capturedOllamaUrl = '';
+  let capturedOllamaInit = null;
+  const ollamaStream = new ReadableStream({
+    start(c) {
+      c.enqueue(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"Analiziram korake..."}}]}\n\n'));
+      c.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"Konačan "}}]}\n\n'));
+      c.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"odgovor"}}]}\n\ndata: [DONE]\n\n'));
+      c.close();
+    }
+  });
+  const reasonings = [];
+  const ollamaRes = await generateResponse({
+    userMessage: 'Pogledaj ekran',
+    model: MENTAL_MODELS.Coworker,
+    settings: { provider: 'ollama_cloud', ollamaCloudApiKey: 'oll_key', ollamaCloudModel: 'qwen3:32b' },
+    context: { screenshot: { dataUrl: 'data:image/jpeg;base64,OLIMG', mimeType: 'image/jpeg' } },
+    onToken: () => {},
+    onReasoning: (r) => reasonings.push(r),
+    fetchImpl: async (url, init) => {
+      capturedOllamaUrl = url;
+      capturedOllamaInit = init;
+      return new Response(ollamaStream, { status: 200 });
+    }
+  });
+  assert.equal(capturedOllamaUrl, 'https://ollama.com/v1/chat/completions');
+  assert.equal(capturedOllamaInit.headers.Authorization, 'Bearer oll_key');
+  const ollamaBody = JSON.parse(capturedOllamaInit.body);
+  assert.equal(ollamaBody.max_tokens, 4096);
+  assert.equal(ollamaBody.messages.at(-1).content[1].type, 'image_url');
+  assert.equal(ollamaRes.ok, true);
+  assert.equal(ollamaRes.text, 'Konačan odgovor');
+  assert.equal(ollamaRes.reasoning, 'Analiziram korake...');
+  assert.deepEqual(reasonings, ['Analiziram korake...']);
+
+  // 2. Mistral SSE + missing key
+  const mistralMissing = await generateResponse({
+    userMessage: 'Hi',
+    settings: { provider: 'mistral', mistralApiKey: '' },
+    fetchImpl: async () => { throw new Error('Must not fetch'); }
+  });
+  assert.equal(mistralMissing.ok, false);
+  assert.equal(mistralMissing.errorCode, 'missing_api_key');
+
+  let mistralUrl = '';
+  const mistralRes = await generateResponse({
+    userMessage: 'Hi Mistral',
+    settings: { provider: 'mistral', mistralApiKey: 'mst_123', mistralModel: 'mistral-large-latest' },
+    onToken: () => {},
+    fetchImpl: async (url) => {
+      mistralUrl = url;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Bonjour!' } }] }), { status: 200 });
+    }
+  });
+  assert.equal(mistralUrl, 'https://api.mistral.ai/v1/chat/completions');
+  assert.equal(mistralRes.ok, true);
+  assert.equal(mistralRes.text, 'Bonjour!');
+
+  // 3. HF uses unified router.huggingface.co/v1/chat/completions and 4096 tokens
+  let hfUrl = '';
+  let hfBody = null;
+  await generateResponse({
+    userMessage: 'Hi HF',
+    settings: { provider: 'huggingface', hfToken: 'hf_tok', hfModel: 'Qwen/Qwen2.5-72B-Instruct' },
+    fetchImpl: async (url, init) => {
+      hfUrl = url;
+      hfBody = JSON.parse(init.body);
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'OK HF' } }] }), { status: 200 });
+    }
+  });
+  assert.equal(hfUrl, 'https://router.huggingface.co/v1/chat/completions');
+  assert.equal(hfBody.max_tokens, 4096);
+
+  // 4. Gemini thought parts collected in reasoning without polluting text
+  const gemReasonings = [];
+  const gemRes = await generateResponse({
+    userMessage: 'Misli',
+    settings: { provider: 'gemini', geminiApiKey: 'AIzaK', geminiModel: 'gemini-4-hydrogen' },
+    onToken: () => {},
+    onReasoning: (r) => gemReasonings.push(r),
+    fetchImpl: async () => new Response(
+      new ReadableStream({
+        start(c) {
+          c.enqueue(encoder.encode('data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"Korak 1. "}]}}]}\n\n'));
+          c.enqueue(encoder.encode('data: {"candidates":[{"content":{"parts":[{"text":"Rezultat."}]}}]}\n\n'));
+          c.close();
+        }
+      }),
+      { status: 200 }
+    )
+  });
+  assert.equal(gemRes.ok, true);
+  assert.equal(gemRes.text, 'Rezultat.');
+  assert.equal(gemRes.reasoning, 'Korak 1.');
+  assert.deepEqual(gemReasonings, ['Korak 1. ']);
+
+  // 5. Chrome Built-in AI AsyncIterable promptStreaming
+  const prevLm = globalThis.LanguageModel;
+  try {
+    globalThis.LanguageModel = {
+      async availability() { return 'available'; },
+      async params() { return { defaultTopK: 3 }; },
+      async create() {
+        return {
+          async *promptStreaming() {
+            yield 'Deo A ';
+            yield 'Deo B';
+          },
+          destroy() {}
+        };
+      }
+    };
+    const tokens = [];
+    const asyncRes = await generateResponse({
+      userMessage: 'Async test',
+      settings: { provider: 'window_ai' },
+      onToken: (full) => tokens.push(full)
+    });
+    assert.equal(asyncRes.ok, true);
+    assert.equal(asyncRes.text, 'Deo A Deo B');
+    assert.deepEqual(tokens, ['Deo A ', 'Deo A Deo B']);
+  } finally {
+    if (prevLm === undefined) delete globalThis.LanguageModel;
+    else globalThis.LanguageModel = prevLm;
+  }
+
+  // 6. Auto fallback chain records attempts and falls back transparently
+  const autoRes = await generateResponse({
+    userMessage: 'Auto test',
+    settings: {
+      provider: 'auto',
+      geminiApiKey: 'AIzaK',
+      ollamaCloudApiKey: 'oll_k',
+      autoFallbackOrder: ['gemini', 'ollama_cloud', 'deterministic']
+    },
+    fetchImpl: async (url) => {
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Quota exceeded' } }), { status: 429 });
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Preuzeo Ollama Cloud' } }] }), { status: 200 });
+    }
+  });
+  assert.equal(autoRes.ok, true);
+  assert.equal(autoRes.provider, 'ollama_cloud');
+  assert.equal(autoRes.text, 'Preuzeo Ollama Cloud');
+  assert.equal(autoRes.attempts.length, 2);
+  assert.equal(autoRes.attempts[0].provider, 'gemini');
+  assert.equal(autoRes.attempts[0].status, 429);
+  assert.equal(autoRes.attempts[1].provider, 'ollama_cloud');
+  assert.equal(autoRes.attempts[1].ok, true);
+});
+
+test('V3 Antigravity & Deep Research (Interactions API): vision, SSE step deltas, key fallback, JSON steps, and background ping cancel', async () => {
+  const encoder = new TextEncoder();
+
+  // 1. Missing API key returns missing_api_key without fetching
+  const missingKeyRes = await generateResponse({
+    userMessage: 'Pokreni agenta',
+    settings: { provider: 'antigravity', geminiApiKey: '', antigravityApiKey: '' },
+    fetchImpl: async () => { throw new Error('Must not fetch without API key'); }
+  });
+  assert.equal(missingKeyRes.ok, false);
+  assert.equal(missingKeyRes.errorCode, 'missing_api_key');
+
+  // 2. Vision support per agent
+  assert.equal(supportsVision('antigravity', { antigravityModel: 'antigravity-preview-09-2026' }), true);
+  assert.equal(supportsVision('antigravity', { antigravityModel: 'deep-research-preview-04-2026' }), false);
+
+  // 3. Antigravity SSE streaming with step.start + step.delta + interaction.completed + multi-turn history + image
+  let capturedUrl = '';
+  let capturedInit = null;
+  const agyStream = new ReadableStream({
+    start(c) {
+      c.enqueue(encoder.encode('data: {"event_type":"step.start","step":{"type":"thought","content":[{"text":"Planiram proveru. "}]}}\n\n'));
+      c.enqueue(encoder.encode('data: {"event_type":"step.delta","delta":{"type":"thought_summary","content":{"type":"text","text":"Proveravam kod."}}}\n\n'));
+      c.enqueue(encoder.encode('data: {"event_type":"step.start","step":{"type":"model_output"}}\n\n'));
+      c.enqueue(encoder.encode('data: {"event_type":"step.delta","delta":{"type":"text","text":"Sve je "}}\n\n'));
+      c.enqueue(encoder.encode('data: {"event_type":"step.delta","delta":{"type":"text","text":"provereno."}}\n\n'));
+      c.enqueue(encoder.encode('data: {"event_type":"interaction.completed","interaction":{"id":"int_123","status":"completed"}}\n\n'));
+      c.close();
+    }
+  });
+
+  const agyReasonings = [];
+  const agyRes = await generateResponse({
+    userMessage: 'Analiziraj grešku na slici',
+    model: MENTAL_MODELS.Coworker,
+    history: [
+      { role: 'user', content: 'Prethodni upit' },
+      { role: 'assistant', content: 'Prethodni odgovor' }
+    ],
+    settings: {
+      provider: 'agy',
+      geminiApiKey: 'AIzaFallbackKey',
+      antigravityApiKey: '',
+      antigravityModel: 'antigravity-preview-05-2026', // Auto-upgrades to 09-2026
+      antigravityBaseModel: 'gemini-4-carbon'
+    },
+    context: { screenshot: { dataUrl: 'data:image/png;base64,QUJDRA==', mimeType: 'image/png' } },
+    onToken: () => {},
+    onReasoning: (r) => agyReasonings.push(r),
+    fetchImpl: async (url, init) => {
+      capturedUrl = url;
+      capturedInit = init;
+      return new Response(agyStream, { status: 200 });
+    }
+  });
+
+  assert.equal(capturedUrl, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+  assert.equal(capturedInit.headers['x-goog-api-key'], 'AIzaFallbackKey');
+  assert.equal(capturedInit.headers['Api-Revision'], '2026-05-20');
+  const agyBody = JSON.parse(capturedInit.body);
+  assert.equal(agyBody.agent, 'antigravity-preview-09-2026');
+  assert.equal(agyBody.environment, 'remote');
+  assert.equal(agyBody.stream, true);
+  assert.deepEqual(agyBody.agent_config, { type: 'antigravity', model: 'gemini-4-carbon' });
+  assert.equal(agyBody.input.length, 3);
+  assert.equal(agyBody.input[0].type, 'user_input');
+  assert.equal(agyBody.input[1].type, 'model_output');
+  assert.equal(agyBody.input[2].content[1].type, 'image');
+  assert.equal(agyBody.input[2].content[1].mime_type, 'image/png');
+  assert.equal(agyRes.ok, true);
+  assert.equal(agyRes.provider, 'antigravity');
+  assert.equal(agyRes.model, 'antigravity-preview-09-2026');
+  assert.equal(agyRes.text, 'Sve je provereno.');
+  assert.equal(agyRes.reasoning, 'Planiram proveru. Proveravam kod.');
+  assert.equal(agyReasonings.at(-1), 'Planiram proveru. Proveravam kod.');
+
+  // 4. Non-streaming JSON response with steps[].type === 'model_output'
+  const jsonRes = await generateResponse({
+    userMessage: 'Kratko?',
+    settings: {
+      provider: 'antigravity',
+      antigravityApiKey: 'AIzaOwnKey',
+      antigravityModel: 'antigravity-preview-09-2026'
+    },
+    fetchImpl: async (_url, init) => {
+      const b = JSON.parse(init.body);
+      assert.equal(init.headers['x-goog-api-key'], 'AIzaOwnKey');
+      assert.equal(b.input, 'Kratko?');
+      return new Response(JSON.stringify({
+        id: 'int_json',
+        status: 'completed',
+        steps: [
+          { type: 'thought', content: [{ type: 'text', text: 'Razmišljam...' }] },
+          { type: 'model_output', content: [{ type: 'text', text: 'JSON korak radi.' }] }
+        ]
+      }), { status: 200 });
+    }
+  });
+  assert.equal(jsonRes.ok, true);
+  assert.equal(jsonRes.text, 'JSON korak radi.');
+  assert.equal(jsonRes.reasoning, 'Razmišljam...');
+
+  // 5. Deep Research testConnection sets background=true, omits environment, and cancels in_progress ping
+  const calls = [];
+  const pingRes = await testConnection({
+    settings: {
+      provider: 'antigravity',
+      geminiApiKey: 'AIzaDrKey',
+      antigravityModel: 'deep-research-preview-04-2026'
+    },
+    fetchImpl: async (url, init) => {
+      calls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      if (calls.length === 1) {
+        return new Response(JSON.stringify({ id: 'dr_job_1', status: 'in_progress' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: 'cancelled' }), { status: 200 });
+    }
+  });
+  assert.equal(pingRes.ok, true);
+  assert.equal(pingRes.text, 'OK');
+  assert.equal(pingRes.model, 'deep-research-preview-04-2026');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].body.background, true);
+  assert.equal(calls[0].body.environment, undefined);
+  assert.deepEqual(calls[0].body.agent_config, { type: 'deep-research', thinking_summaries: 'auto' });
+  assert.equal(calls[1].url, 'https://generativelanguage.googleapis.com/v1beta/interactions/dr_job_1:cancel');
+});

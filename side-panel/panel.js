@@ -1,5 +1,5 @@
 /**
- * Co-Thinker / Coworker Assistant v2 — Side Panel Controller
+ * Co-Thinker / Coworker Assistant v3 — Side Panel Controller
  * Manifest V3 Chrome Extension (Zero-Build ESM)
  */
 
@@ -27,7 +27,7 @@ import {
 } from './memory.js';
 import {
   MENTAL_MODELS,
-  PROMPT_TEMPLATES,
+  getPromptTemplates,
   selectModel
 } from './models.js';
 import {
@@ -37,13 +37,42 @@ import {
   generateResponse,
   testConnection
 } from './providers.js';
+import {
+  OPENAI_PRESETS,
+  FALLBACK_GEMINI_MODELS,
+  ANTIGRAVITY_BASE_MODELS,
+  FALLBACK_ANTIGRAVITY_MODELS,
+  FALLBACK_OLLAMA_CLOUD_MODELS,
+  FALLBACK_MISTRAL_MODELS,
+  FALLBACK_HF_MODELS,
+  getGeminiModelsCached,
+  getOllamaCloudModelsCached,
+  getMistralModelsCached,
+  getHuggingFaceModelsCached,
+  listLocalModels
+} from './catalogs.js';
+import {
+  runConversationWorkflow,
+  getIncompleteRuns,
+  clearAllRuns
+} from './workflow.js';
+import { parseModelOutput } from './response-parser.js';
 import { escapeHtml, mdToHtml } from './markdown.js';
+import { t, resolveLang } from './i18n.js';
 
 const KIND_LABELS = {
-  rule: 'Pravilo',
-  decision: 'Odluka',
-  preference: 'Preferencija',
-  fact: 'Činjenica'
+  sr: {
+    rule: 'Pravilo',
+    decision: 'Odluka',
+    preference: 'Preferencija',
+    fact: 'Činjenica'
+  },
+  en: {
+    rule: 'Rule',
+    decision: 'Decision',
+    preference: 'Preference',
+    fact: 'Fact'
+  }
 };
 
 const MAX_PROCESSED_PENDING_IDS = 100;
@@ -115,49 +144,72 @@ export function extractHttpOriginForPermission(rawUrl) {
 /**
  * Formatira početnu (onboarding ili povratničku) poruku za aktivni radni prostor.
  */
-export function formatBootstrapMessage({ userProfile, workspace, session } = {}) {
+export function formatBootstrapMessage({ userProfile, workspace, session, lang = 'sr' } = {}) {
+  const isEn = resolveLang(lang) === 'en';
   const messages = Array.isArray(session?.messages) ? session.messages : [];
-  const wsName = workspace?.name || 'Opšti rad';
+  const wsName = workspace?.name || (isEn ? 'General' : 'Opšti rad');
   const goals = Array.isArray(workspace?.goals) ? workspace.goals : [];
   const pendingGoals = goals.filter((g) => g?.status === 'pending');
   const memoryCount = Array.isArray(workspace?.memory) ? workspace.memory.length : 0;
   const prob = workspace?.activeProblem;
 
   if (messages.length === 0 && !prob?.title && memoryCount === 0 && pendingGoals.length === 0 && !userProfile?.name) {
+    if (isEn) {
+      return [
+        '👋 **Hello! I am your Co-Thinker / Coworker v3 assistant.**',
+        '',
+        'I help with **agent prompts**, **browser context analysis** (text + diff + screenshot), and **project memory** across Gemini, Ollama Cloud, Mistral & local models.',
+        '',
+        'What is your name and what are we working on today?'
+      ].join('\n');
+    }
     return [
-      '👋 **Pozdrav! Ja sam vaš Co-Thinker / Coworker v2 asistent.**',
+      '👋 **Pozdrav! Ja sam vaš Co-Thinker / Coworker v3 asistent.**',
       '',
-      'Pomažem vam u sastavljanju **promptova za agente**, **analizi trenutnog dešavanja u pregledaču** (tekst + izmene + screenshot) i **trajnom pamćenju** po projektima.',
+      'Pomažem vam u sastavljanju **promptova za agente**, **analizi trenutnog dešavanja u pregledaču** (tekst + izmene + screenshot) i **trajnom pamćenju** uz Gemini, Ollama Cloud, Mistral i lokalne modele.',
       '',
       'Kako se zovete i na čemu danas radimo?'
     ].join('\n');
   }
 
-  const name = userProfile?.name || 'kolega';
-  const lines = [`👋 **Dobrodošli nazad, ${name}!**`, '', `**Projekat:** ${wsName}`];
+  const name = userProfile?.name || (isEn ? 'friend' : 'kolega');
+  const lines = isEn
+    ? [`👋 **Welcome back, ${name}!**`, '', `**Project:** ${wsName}`]
+    : [`👋 **Dobrodošli nazad, ${name}!**`, '', `**Projekat:** ${wsName}`];
+
   if (prob?.title) {
-    lines.push(`**Aktivni problem:** ${prob.title}${prob.description ? ` — *${prob.description}*` : ''}`);
+    lines.push(isEn
+      ? `**Active problem:** ${prob.title}${prob.description ? ` — *${prob.description}*` : ''}`
+      : `**Aktivni problem:** ${prob.title}${prob.description ? ` — *${prob.description}*` : ''}`);
   }
   if (pendingGoals.length > 0) {
-    lines.push(`**Aktivni ciljevi:** ${pendingGoals.length} na čekanju`);
+    lines.push(isEn
+      ? `**Active goals:** ${pendingGoals.length} pending`
+      : `**Aktivni ciljevi:** ${pendingGoals.length} na čekanju`);
   }
   if (memoryCount > 0) {
-    lines.push(`**Memorija:** ${memoryCount} sačuvanih stavki`);
+    lines.push(isEn
+      ? `**Memory:** ${memoryCount} saved items`
+      : `**Memorija:** ${memoryCount} sačuvanih stavki`);
   }
-  lines.push('', 'Izaberite brzi šablon ispod ili napišite sledeći korak.');
+  lines.push('', isEn
+    ? 'Pick a quick template below or type your next step.'
+    : 'Izaberite brzi šablon ispod ili napišite sledeći korak.');
   return lines.join('\n');
 }
 
 /**
  * Formatira sesiju i kontekst projekta kao čitljiv Markdown fajl za eksport.
  */
-export function formatConversationMarkdown({ workspace, session } = {}) {
-  const wsName = workspace?.name || 'Radni prostor';
-  const sessTitle = session?.title || 'Sesija';
+export function formatConversationMarkdown({ workspace, session, lang = 'sr' } = {}) {
+  const resolvedLang = resolveLang(lang);
+  const labels = KIND_LABELS[resolvedLang];
+  const wsName = workspace?.name || (resolvedLang === 'en' ? 'Workspace' : 'Radni prostor');
+  const sessTitle = session?.title || (resolvedLang === 'en' ? 'Session' : 'Sesija');
   const lines = [`# ${wsName} — ${sessTitle}`, ''];
 
   if (workspace?.activeProblem?.title) {
-    lines.push('## Aktivni problem', `- **${workspace.activeProblem.title}**`);
+    lines.push(resolvedLang === 'en' ? '## Active Problem' : '## Aktivni problem', `- **${workspace.activeProblem.title}**`);
     if (workspace.activeProblem.description) {
       lines.push(`  ${workspace.activeProblem.description}`);
     }
@@ -166,10 +218,12 @@ export function formatConversationMarkdown({ workspace, session } = {}) {
 
   const goals = Array.isArray(workspace?.goals) ? workspace.goals : [];
   if (goals.length > 0) {
-    lines.push('## Ciljevi');
+    lines.push(resolvedLang === 'en' ? '## Goals' : '## Ciljevi');
     for (const g of goals) {
       const mark = g.status === 'completed' ? 'x' : ' ';
-      const criteria = g.verification_criteria ? ` *(Verifikacija: ${g.verification_criteria})*` : '';
+      const criteria = g.verification_criteria
+        ? ` *(${resolvedLang === 'en' ? 'Verification' : 'Verifikacija'}: ${g.verification_criteria})*`
+        : '';
       lines.push(`- [${mark}] **${g.id}:** ${g.goal}${criteria}`);
     }
     lines.push('');
@@ -177,29 +231,30 @@ export function formatConversationMarkdown({ workspace, session } = {}) {
 
   const memory = Array.isArray(workspace?.memory) ? workspace.memory : [];
   if (memory.length > 0) {
-    lines.push('## Trajna memorija');
+    lines.push(resolvedLang === 'en' ? '## Persistent Memory' : '## Trajna memorija');
     for (const m of memory) {
-      lines.push(`- **[${KIND_LABELS[m.kind] || m.kind}]** ${m.text}`);
+      lines.push(`- **[${labels[m.kind] || m.kind}]** ${m.text}`);
     }
     lines.push('');
   }
 
   if (session?.summary) {
-    lines.push('## Sažetak ranijih poruka', session.summary, '');
+    lines.push(resolvedLang === 'en' ? '## Earlier Summary' : '## Sažetak ranijih poruka', session.summary, '');
   }
 
-  lines.push('## Razgovor', '');
+  lines.push(resolvedLang === 'en' ? '## Conversation' : '## Razgovor', '');
   const messages = Array.isArray(session?.messages) ? session.messages : [];
   for (const msg of messages) {
-    const who = msg.role === 'user' ? 'Korisnik' : `Co-Thinker (${msg.modelKey || 'Coworker'})`;
+    const who = msg.role === 'user'
+      ? (resolvedLang === 'en' ? 'User' : 'Korisnik')
+      : `Co-Thinker (${msg.modelKey || 'Coworker'})`;
     lines.push(`### ${who}`, msg.content || '', '');
   }
   return lines.join('\n');
 }
 
 /**
- * Odlučuje da li izvučeni kontekst predstavlja punu stranicu za praćenje snapshot diff-a
- * (kratke selekcije ne smeju pregaziti snapshot cele stranice).
+ * Odlučuje da li izvučeni kontekst predstavlja punu stranicu za praćenje snapshot diff-a.
  */
 export function shouldTrackPageSnapshot(context) {
   if (!context || context.errorCode || context.isRestricted || context.selected) {
@@ -215,26 +270,100 @@ export function resolvePermissionRetryAction(retryAction) {
   return retryAction === 'screenshot' ? 'screenshot' : 'page';
 }
 
+/**
+ * Bezbedno renderuje AI izlaz sa razdvojenim `<details class="thinking-block">` blokom i odgovorom.
+ */
+export function renderAiMessageHtml(rawText, { extraReasoning = '', isStreaming = false, lang = 'sr' } = {}) {
+  const { reasoning, answer } = parseModelOutput(rawText || '', { extraReasoning });
+  const isEn = resolveLang(lang) === 'en';
+  let html = '';
+
+  if (reasoning) {
+    const summaryLabel = isStreaming && !answer
+      ? (isEn ? '💭 Model reasoning…' : '💭 Model rezonuje…')
+      : (isEn ? '💭 Model reasoning' : '💭 Razmišljanje modela');
+    const openAttr = isStreaming && !answer ? ' open' : '';
+    html += `<details class="thinking-block"${openAttr}><summary class="thinking-summary">${escapeHtml(summaryLabel)}</summary><div class="thinking-body">${escapeHtml(reasoning)}</div></details>`;
+  }
+
+  if (answer) {
+    html += mdToHtml(answer);
+  } else if (!reasoning) {
+    html += mdToHtml(rawText || '…');
+  }
+
+  return html;
+}
+
 // ── UI Stanje (samo u memoriji panela) ──────────────────────────────────────
 
 let appStore = null;
 let appSettings = null;
 let activePageContext = null;
 let activePageDiff = null;
-let activeScreenshot = null; // Single-turn: { dataUrl, mimeType, title, url, capturedAt }
+let activeScreenshot = null;
 let pendingPermissionOrigin = null;
 let pendingPermissionRetryAction = 'page';
 let activeAbortController = null;
 let isSending = false;
 let memoryFilterKind = 'all';
-let lastFailedRequest = null; // { userMessage, model }
+let lastFailedRequest = null;
 let lastAutoAddedMemoryIds = [];
+let pendingRecoveryRun = null;
 
-// ── Pomoćne UI funkcije ─────────────────────────────────────────────────────
+// ── Jezik (i18n) i UI pomoćnici ─────────────────────────────────────────────
+
+function getLang() {
+  return resolveLang(appSettings?.lang);
+}
+
+function applyLanguage(lang) {
+  const resolved = resolveLang(lang);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('lang', resolved);
+  }
+
+  document.querySelectorAll('[data-i18n]').forEach((el) => {
+    const key = el.getAttribute('data-i18n');
+    if (key) el.textContent = t(resolved, key);
+  });
+  document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-placeholder');
+    if (key) el.setAttribute('placeholder', t(resolved, key));
+  });
+  document.querySelectorAll('[data-i18n-title]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-title');
+    if (key) el.setAttribute('title', t(resolved, key));
+  });
+  document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+    const key = el.getAttribute('data-i18n-aria');
+    if (key) el.setAttribute('aria-label', t(resolved, key));
+  });
+
+  updateResponseStyleUi(appSettings?.responseStyle || 'concise');
+  renderQuickTemplates();
+}
 
 function applyTheme(theme) {
   const value = theme === 'light' || theme === 'dark' ? theme : 'auto';
   document.documentElement.setAttribute('data-theme', value);
+}
+
+function updateResponseStyleUi(style) {
+  const isConcise = style !== 'detailed';
+  const toggleBtn = document.getElementById('toggle-concise');
+  const selectStyle = document.getElementById('setting-response-style');
+  const isEn = getLang() === 'en';
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-active', isConcise);
+    toggleBtn.setAttribute('aria-pressed', String(isConcise));
+    toggleBtn.textContent = isConcise
+      ? (isEn ? '✂️ Concise' : '✂️ Sažet')
+      : (isEn ? '📖 Detailed' : '📖 Detaljan');
+  }
+  if (selectStyle) {
+    selectStyle.value = isConcise ? 'concise' : 'detailed';
+  }
 }
 
 function showBadge(model) {
@@ -306,11 +435,7 @@ function showTabError(message, originPattern = null, retryAction = 'page') {
   pendingPermissionOrigin = originPattern || null;
   pendingPermissionRetryAction = resolvePermissionRetryAction(retryAction);
   textEl.textContent = message;
-  if (originPattern) {
-    grantBtn.classList.remove('hidden');
-  } else {
-    grantBtn.classList.add('hidden');
-  }
+  grantBtn.classList.toggle('hidden', !originPattern);
   banner.classList.remove('hidden');
 }
 
@@ -338,13 +463,262 @@ function showAutoMemoryToast(addedIds) {
   const toast = document.getElementById('auto-memory-toast');
   const textEl = document.getElementById('auto-memory-toast-text');
   if (!toast || !textEl) return;
-  textEl.textContent = `📌 Zapamćeno u memoriju projekta (${addedIds.length}).`;
+  const isEn = getLang() === 'en';
+  textEl.textContent = isEn
+    ? `📌 Saved to project memory (${addedIds.length}).`
+    : `📌 Zapamćeno u memoriju projekta (${addedIds.length}).`;
   toast.classList.remove('hidden');
 }
 
 function hideAutoMemoryToast() {
   lastAutoAddedMemoryIds = [];
   document.getElementById('auto-memory-toast')?.classList.add('hidden');
+}
+
+async function checkPendingRecoveryBanner() {
+  const banner = document.getElementById('recovery-banner');
+  const textEl = document.getElementById('recovery-banner-text');
+  if (!banner || !textEl) return;
+
+  try {
+    const runs = await getIncompleteRuns();
+    if (!runs || runs.length === 0) {
+      pendingRecoveryRun = null;
+      banner.classList.add('hidden');
+      return;
+    }
+    runs.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    pendingRecoveryRun = runs[0];
+    const excerpt = String(pendingRecoveryRun.userMessage || '').trim().slice(0, 60);
+    const isEn = getLang() === 'en';
+    textEl.textContent = isEn
+      ? `Interrupted request found ("${excerpt || 'query'}"). Resume?`
+      : `Pronađen je nedovršeni zahtev („${excerpt || 'upit'}“). Obnoviti?`;
+    banner.classList.remove('hidden');
+  } catch {
+    banner.classList.add('hidden');
+  }
+}
+
+// ── Dinamički katalozi i brzi switcher modela ────────────────────────────────
+
+function getCatalogForProvider(provider) {
+  const catalogs = appSettings?.modelCatalogs || {};
+  if (provider === 'gemini') {
+    const cached = catalogs.gemini?.models;
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    return [...FALLBACK_GEMINI_MODELS];
+  }
+  if (provider === 'antigravity') {
+    return [...FALLBACK_ANTIGRAVITY_MODELS];
+  }
+  if (provider === 'ollama_cloud') {
+    const cached = catalogs.ollama_cloud?.models;
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    return [...FALLBACK_OLLAMA_CLOUD_MODELS];
+  }
+  if (provider === 'mistral') {
+    const cached = catalogs.mistral?.models;
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    return [...FALLBACK_MISTRAL_MODELS];
+  }
+  if (provider === 'huggingface') {
+    const cached = catalogs.huggingface?.models;
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    return [...FALLBACK_HF_MODELS];
+  }
+  if (provider === 'openai_compatible') {
+    const cached = catalogs.ollama_local?.models;
+    if (Array.isArray(cached) && cached.length > 0) return cached;
+    const defModel = appSettings?.colabModel || 'gemma2:latest';
+    return [{ id: defModel, name: defModel }];
+  }
+  return [];
+}
+
+function populateSelectWithModels(selectEl, models, currentId, { includeCustom = false } = {}) {
+  if (!selectEl) return;
+  selectEl.innerHTML = '';
+  const ids = new Set();
+  for (const m of models) {
+    if (!m?.id || ids.has(m.id)) continue;
+    ids.add(m.id);
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.name || m.id;
+    selectEl.appendChild(opt);
+  }
+  if (currentId && currentId !== 'custom' && !ids.has(currentId)) {
+    const opt = document.createElement('option');
+    opt.value = currentId;
+    opt.textContent = currentId;
+    selectEl.appendChild(opt);
+  }
+  if (includeCustom) {
+    const customOpt = document.createElement('option');
+    customOpt.value = 'custom';
+    customOpt.textContent = t(getLang(), 'optionGeminiCustom');
+    selectEl.appendChild(customOpt);
+  }
+  if (currentId) {
+    selectEl.value = currentId;
+  } else if (selectEl.options.length > 0) {
+    selectEl.selectedIndex = 0;
+  }
+}
+
+function getActiveModelIdForProvider(provider) {
+  if (provider === 'gemini') {
+    return appSettings.geminiModel === 'custom'
+      ? (appSettings.geminiCustomModel || 'gemini-4-hydrogen')
+      : (appSettings.geminiModel || 'gemini-4-hydrogen');
+  }
+  if (provider === 'antigravity') return appSettings.antigravityModel || 'antigravity-preview-09-2026';
+  if (provider === 'ollama_cloud') return appSettings.ollamaCloudModel || 'qwen3:32b';
+  if (provider === 'mistral') return appSettings.mistralModel || 'mistral-small-latest';
+  if (provider === 'huggingface') return appSettings.hfModel || 'google/gemma-2-2b-it';
+  if (provider === 'openai_compatible') return appSettings.colabModel || 'gemma2:latest';
+  return '';
+}
+
+function syncQuickSwitcherFromSettings() {
+  const provSel = document.getElementById('select-provider');
+  const modelSel = document.getElementById('select-quick-model');
+  if (!provSel || !modelSel || !appSettings) return;
+
+  const prov = appSettings.provider || 'gemini';
+  provSel.value = prov;
+
+  if (prov === 'auto' || prov === 'window_ai' || prov === 'deterministic') {
+    modelSel.innerHTML = '';
+    const opt = document.createElement('option');
+    opt.value = prov;
+    opt.textContent = prov === 'auto' ? 'Auto Chain' : (prov === 'window_ai' ? 'Chrome Built-in' : 'Offline');
+    modelSel.appendChild(opt);
+    modelSel.disabled = true;
+    return;
+  }
+
+  modelSel.disabled = false;
+  const models = getCatalogForProvider(prov);
+  const currentId = getActiveModelIdForProvider(prov);
+  populateSelectWithModels(modelSel, models, currentId);
+}
+
+function syncCatalogDropdownsFromSettings() {
+  const gemModels = getCatalogForProvider('gemini');
+  const gemSel = document.getElementById('setting-gemini-model');
+  if (gemSel) {
+    const known = new Set(gemModels.map((m) => m.id));
+    const current = appSettings.geminiModel === 'custom' || !known.has(appSettings.geminiModel)
+      ? 'custom'
+      : appSettings.geminiModel;
+    populateSelectWithModels(gemSel, gemModels, current, { includeCustom: true });
+    updateCustomGeminiVisibility(gemSel.value);
+    const gemCustomEl = document.getElementById('setting-gemini-custom-model');
+    if (gemCustomEl && current === 'custom' && !gemCustomEl.value && appSettings.geminiModel && appSettings.geminiModel !== 'custom') {
+      gemCustomEl.value = appSettings.geminiModel;
+    }
+  }
+
+  populateSelectWithModels(
+    document.getElementById('setting-antigravity-model'),
+    getCatalogForProvider('antigravity'),
+    appSettings.antigravityModel || 'antigravity-preview-09-2026'
+  );
+  populateSelectWithModels(
+    document.getElementById('setting-antigravity-base-model'),
+    ANTIGRAVITY_BASE_MODELS,
+    appSettings.antigravityBaseModel || 'gemini-4-hydrogen'
+  );
+  updateAntigravityBaseVisibility(appSettings.antigravityModel || 'antigravity-preview-09-2026');
+
+  populateSelectWithModels(
+    document.getElementById('setting-ollama-cloud-model-select'),
+    getCatalogForProvider('ollama_cloud'),
+    appSettings.ollamaCloudModel
+  );
+  populateSelectWithModels(
+    document.getElementById('setting-mistral-model-select'),
+    getCatalogForProvider('mistral'),
+    appSettings.mistralModel
+  );
+  populateSelectWithModels(
+    document.getElementById('setting-hf-model-select'),
+    getCatalogForProvider('huggingface'),
+    appSettings.hfModel
+  );
+  populateSelectWithModels(
+    document.getElementById('setting-openai-model-select'),
+    getCatalogForProvider('openai_compatible'),
+    appSettings.colabModel
+  );
+}
+
+async function refreshProviderCatalog(provider, { force = true } = {}) {
+  const statusMap = {
+    gemini: 'gemini-catalog-status',
+    ollama_cloud: 'ollama-cloud-catalog-status',
+    mistral: 'mistral-catalog-status',
+    huggingface: 'hf-catalog-status',
+    openai_compatible: 'local-catalog-status'
+  };
+  const statusEl = document.getElementById(statusMap[provider]);
+  const lang = getLang();
+  if (statusEl) statusEl.textContent = t(lang, 'catalogLoading');
+
+  const formVals = readSettingsFromForm();
+  let res;
+  if (provider === 'gemini') {
+    res = await getGeminiModelsCached({
+      apiKey: formVals.geminiApiKey,
+      cachedCatalog: appSettings?.modelCatalogs?.gemini,
+      force
+    });
+  } else if (provider === 'ollama_cloud') {
+    res = await getOllamaCloudModelsCached({
+      apiKey: formVals.ollamaCloudApiKey,
+      cachedCatalog: appSettings?.modelCatalogs?.ollama_cloud,
+      force
+    });
+  } else if (provider === 'mistral') {
+    res = await getMistralModelsCached({
+      apiKey: formVals.mistralApiKey,
+      cachedCatalog: appSettings?.modelCatalogs?.mistral,
+      force
+    });
+  } else if (provider === 'huggingface') {
+    res = await getHuggingFaceModelsCached({
+      apiKey: formVals.hfToken,
+      cachedCatalog: appSettings?.modelCatalogs?.huggingface,
+      force
+    });
+  } else if (provider === 'openai_compatible') {
+    res = await listLocalModels({
+      endpoint: formVals.colabEndpoint,
+      apiKey: formVals.colabToken
+    });
+  }
+
+  if (res && Array.isArray(res.models) && res.models.length > 0) {
+    const cacheKey = provider === 'openai_compatible' ? 'ollama_local' : provider;
+    appSettings.modelCatalogs = {
+      ...(appSettings.modelCatalogs || {}),
+      [cacheKey]: { models: res.models, fetchedAt: res.fetchedAt || Date.now() }
+    };
+    appSettings = await saveSettings(appSettings);
+    syncCatalogDropdownsFromSettings();
+    syncQuickSwitcherFromSettings();
+    if (statusEl) {
+      statusEl.textContent = res.error
+        ? `${t(lang, 'catalogError')}: ${res.error} (${res.models.length} fallback)`
+        : (lang === 'en' ? `✓ Loaded ${res.models.length} models` : `✓ Učitano ${res.models.length} modela`);
+    }
+  } else if (statusEl) {
+    statusEl.textContent = res?.error
+      ? `${t(lang, 'catalogError')}: ${res.error}`
+      : t(lang, 'catalogEmpty');
+  }
 }
 
 // ── Kontekst stranice & Screenshot ──────────────────────────────────────────
@@ -386,7 +760,10 @@ function attachPageContext(context) {
   activePageContext = context;
   const rawTitle = (context.title || context.url || 'Aktivna stranica').trim();
   const displayTitle = rawTitle.length > 36 ? `${rawTitle.slice(0, 36)}…` : rawTitle;
-  titleEl.textContent = context.selected ? `Selekcija: ${displayTitle}` : `Stranica: ${displayTitle}`;
+  const isEn = getLang() === 'en';
+  titleEl.textContent = context.selected
+    ? `${isEn ? 'Selection' : 'Selekcija'}: ${displayTitle}`
+    : `${isEn ? 'Page' : 'Stranica'}: ${displayTitle}`;
   titleEl.title = `${context.title || ''}\n${context.url || ''}`.trim();
 
   if (activePageDiff && (activePageDiff.addedCount > 0 || activePageDiff.removedCount > 0)) {
@@ -410,12 +787,8 @@ function updateScreenshotBar() {
     return;
   }
   img.src = activeScreenshot.dataUrl;
-  const visionOk = supportsVision(appSettings?.provider);
-  if (visionOk) {
-    warn.classList.add('hidden');
-  } else {
-    warn.classList.remove('hidden');
-  }
+  const visionOk = supportsVision(appSettings?.provider, appSettings);
+  warn.classList.toggle('hidden', visionOk);
   bar.classList.remove('hidden');
 }
 
@@ -460,19 +833,20 @@ function openQuickRememberForm(col, defaultText) {
     existing.remove();
     return;
   }
+  const isEn = getLang() === 'en';
   const box = document.createElement('div');
   box.className = 'msg__quick-remember';
   box.innerHTML = `
     <select class="form-select qr-kind">
-      <option value="rule">Pravilo</option>
-      <option value="decision">Odluka</option>
-      <option value="preference">Preferencija</option>
-      <option value="fact" selected>Činjenica</option>
+      <option value="rule">${isEn ? 'Rule' : 'Pravilo'}</option>
+      <option value="decision">${isEn ? 'Decision' : 'Odluka'}</option>
+      <option value="preference">${isEn ? 'Preference' : 'Preferencija'}</option>
+      <option value="fact" selected>${isEn ? 'Fact' : 'Činjenica'}</option>
     </select>
     <textarea class="form-input form-textarea qr-text" rows="2" maxlength="400"></textarea>
     <div class="form-actions">
-      <button type="button" class="btn-mini btn-mini--primary qr-save">Sačuvaj</button>
-      <button type="button" class="btn-mini qr-cancel">Otkaži</button>
+      <button type="button" class="btn-mini btn-mini--primary qr-save">${isEn ? 'Save' : 'Sačuvaj'}</button>
+      <button type="button" class="btn-mini qr-cancel">${isEn ? 'Cancel' : 'Otkaži'}</button>
     </div>
   `;
   const ta = box.querySelector('.qr-text');
@@ -497,6 +871,7 @@ function openQuickRememberForm(col, defaultText) {
 
 function createMessageElement(msg) {
   const role = msg.role === 'user' ? 'user' : 'ai';
+  const isEn = getLang() === 'en';
   const wrapper = document.createElement('div');
   wrapper.className = `msg msg--${role}`;
 
@@ -515,8 +890,8 @@ function createMessageElement(msg) {
       const pill = document.createElement('span');
       pill.className = 'msg__attach-pill';
       pill.textContent = att.kind === 'screenshot'
-        ? `📸 ${att.title || 'Snimak ekrana'}`
-        : `📄 ${att.title || 'Stranica'}`;
+        ? `📸 ${att.title || (isEn ? 'Screenshot' : 'Snimak ekrana')}`
+        : `📄 ${att.title || (isEn ? 'Page' : 'Stranica')}`;
       metaRow.appendChild(pill);
     }
     col.appendChild(metaRow);
@@ -525,7 +900,11 @@ function createMessageElement(msg) {
   const bubble = document.createElement('div');
   bubble.className = 'msg__bubble';
   if (role === 'ai') {
-    bubble.innerHTML = mdToHtml(msg.content || '');
+    bubble.innerHTML = renderAiMessageHtml(msg.content || '', {
+      extraReasoning: msg.reasoning || '',
+      isStreaming: false,
+      lang: getLang()
+    });
   } else {
     bubble.textContent = msg.content || '';
   }
@@ -537,13 +916,13 @@ function createMessageElement(msg) {
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'btn-msg-action';
-  copyBtn.textContent = '📋 Kopiraj';
-  copyBtn.setAttribute('aria-label', 'Kopiraj poruku');
+  copyBtn.textContent = isEn ? '📋 Copy' : '📋 Kopiraj';
+  copyBtn.setAttribute('aria-label', isEn ? 'Copy message' : 'Kopiraj poruku');
   copyBtn.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(bubble.dataset.rawContent ?? msg.content ?? '');
-      copyBtn.textContent = '✓ Kopirano';
-      setTimeout(() => { copyBtn.textContent = '📋 Kopiraj'; }, 1800);
+      copyBtn.textContent = isEn ? '✓ Copied' : '✓ Kopirano';
+      setTimeout(() => { copyBtn.textContent = isEn ? '📋 Copy' : '📋 Kopiraj'; }, 1800);
     } catch {
       // Clipboard blokiran
     }
@@ -553,8 +932,8 @@ function createMessageElement(msg) {
   const rememberBtn = document.createElement('button');
   rememberBtn.type = 'button';
   rememberBtn.className = 'btn-msg-action';
-  rememberBtn.textContent = '📌 Zapamti';
-  rememberBtn.setAttribute('aria-label', 'Sačuvaj u trajnu memoriju');
+  rememberBtn.textContent = isEn ? '📌 Remember' : '📌 Zapamti';
+  rememberBtn.setAttribute('aria-label', isEn ? 'Save to memory' : 'Sačuvaj u trajnu memoriju');
   rememberBtn.addEventListener('click', () => {
     openQuickRememberForm(col, bubble.dataset.rawContent ?? msg.content ?? '');
   });
@@ -563,8 +942,8 @@ function createMessageElement(msg) {
   const probBtn = document.createElement('button');
   probBtn.type = 'button';
   probBtn.className = 'btn-msg-action';
-  probBtn.textContent = '🎯 Problem';
-  probBtn.setAttribute('aria-label', 'Postavi kao aktivni problem');
+  probBtn.textContent = isEn ? '🎯 Problem' : '🎯 Problem';
+  probBtn.setAttribute('aria-label', isEn ? 'Set as active problem' : 'Postavi kao aktivni problem');
   probBtn.addEventListener('click', async () => {
     const raw = (bubble.dataset.rawContent ?? msg.content ?? '').trim();
     if (!raw) return;
@@ -577,7 +956,7 @@ function createMessageElement(msg) {
     };
     await saveStore(appStore);
     renderMemoryPanel();
-    probBtn.textContent = '✓ Postavljeno';
+    probBtn.textContent = isEn ? '✓ Set' : '✓ Postavljeno';
     setTimeout(() => { probBtn.textContent = '🎯 Problem'; }, 1800);
   });
   actions.appendChild(probBtn);
@@ -615,7 +994,8 @@ function renderActiveSessionChat() {
       content: formatBootstrapMessage({
         userProfile: appStore.userProfile,
         workspace: ws,
-        session
+        session,
+        lang: getLang()
       }),
       modelKey: 'Coworker'
     });
@@ -664,7 +1044,8 @@ function renderQuickTemplates() {
   if (!container) return;
   container.innerHTML = '';
 
-  for (const tpl of PROMPT_TEMPLATES) {
+  const templates = getPromptTemplates(getLang());
+  for (const tpl of templates) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'quick-chip';
@@ -687,6 +1068,8 @@ function renderQuickTemplates() {
 function renderMemoryPanel() {
   const ws = getActiveWorkspace(appStore);
   const session = getActiveSession(ws);
+  const lang = getLang();
+  const kindLabels = KIND_LABELS[lang];
 
   const nameInput = document.getElementById('memory-user-name');
   if (nameInput) nameInput.value = appStore.userProfile?.name || '';
@@ -700,7 +1083,7 @@ function renderMemoryPanel() {
   if (summaryEl) {
     summaryEl.textContent = session.summary
       ? session.summary
-      : 'Nema starijih poruka za sažimanje (pokreće se automatski nakon 12 poruka).';
+      : t(lang, 'noSummaryText');
   }
 
   const listEl = document.getElementById('memory-list');
@@ -721,7 +1104,7 @@ function renderMemoryPanel() {
     li.className = 'goal-item';
     li.innerHTML = `
       <div class="goal-body">
-        <div class="goal-id"><span class="kind-pill">${escapeHtml(KIND_LABELS[item.kind] || item.kind)}</span> ${escapeHtml(item.id)}</div>
+        <div class="goal-id"><span class="kind-pill">${escapeHtml(kindLabels[item.kind] || item.kind)}</span> ${escapeHtml(item.id)}</div>
         <div class="goal-text">${escapeHtml(item.text)}</div>
       </div>
       <div class="item-actions">
@@ -751,7 +1134,7 @@ function renderGoalsPanel() {
     const li = document.createElement('li');
     li.className = `goal-item${goal.status === 'completed' ? ' goal-item--completed' : ''}`;
     li.innerHTML = `
-      <button type="button" class="goal-check" aria-label="${goal.status === 'completed' ? 'Označi kao nezavršeno' : 'Označi kao završeno'}" data-goal-id="${escapeHtml(goal.id)}">
+      <button type="button" class="goal-check" aria-label="${goal.status === 'completed' ? 'Completed' : 'Pending'}" data-goal-id="${escapeHtml(goal.id)}">
         ${goal.status === 'completed' ? '✓' : ''}
       </button>
       <div class="goal-body">
@@ -776,7 +1159,7 @@ function renderAllViews() {
   updateTabCounts();
 }
 
-// ── Glavni tok slanja poruke sa streamingom i prekidom ───────────────────────
+// ── Glavni tok slanja poruke sa Durable Workflow Engine + streamingom ──────────
 
 function setSendingUi(sending) {
   isSending = sending;
@@ -784,13 +1167,19 @@ function setSendingUi(sending) {
   const stopBtn = document.getElementById('btn-stop');
   const input = document.getElementById('user-input');
   const thinking = document.getElementById('thinking-overlay');
+  const statusText = document.getElementById('thinking-status-text');
 
-  for (const id of ['select-workspace', 'select-session', 'btn-new-session', 'btn-new-session-header', 'btn-new-workspace', 'btn-delete-workspace', 'btn-delete-session']) {
+  for (const id of [
+    'select-workspace', 'select-session', 'select-provider', 'select-quick-model',
+    'btn-new-session', 'btn-new-session-header', 'btn-new-workspace',
+    'btn-delete-workspace', 'btn-delete-session'
+  ]) {
     const el = document.getElementById(id);
     if (el) el.disabled = sending;
   }
 
   if (sending) {
+    if (statusText) statusText.textContent = t(getLang(), 'thinkingText');
     if (sendBtn) sendBtn.setAttribute('hidden', '');
     if (stopBtn) stopBtn.removeAttribute('hidden');
     if (thinking) thinking.removeAttribute('hidden');
@@ -802,6 +1191,7 @@ function setSendingUi(sending) {
     }
     if (thinking) thinking.setAttribute('hidden', '');
     if (appStore) renderWorkspaceAndSessionBars();
+    if (appSettings) syncQuickSwitcherFromSettings();
   }
 }
 
@@ -811,6 +1201,9 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
   const input = document.getElementById('user-input');
   const text = (customText !== null ? customText : (input?.value || '')).trim();
   if (!text) return;
+
+  document.getElementById('recovery-banner')?.classList.add('hidden');
+  pendingRecoveryRun = null;
 
   if (extraPageContext) {
     attachPageContext(extraPageContext);
@@ -828,6 +1221,7 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
   activeAbortController = new AbortController();
   const ws = getActiveWorkspace(appStore);
   const session = getActiveSession(ws);
+  const lang = getLang();
 
   const detectedName = detectExplicitUserName(
     text,
@@ -878,9 +1272,32 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
 
   const aiDom = appendMessageToDom({ role: 'assistant', content: '…', modelKey: model.key });
   const chatScroll = document.getElementById('chat-scroll');
-  let rafScheduled = false;
+  let renderPending = false;
   let streamEnded = false;
   let latestPartial = '';
+  let latestReasoning = '';
+
+  const scheduleStreamRender = () => {
+    if (streamEnded || renderPending || !aiDom?.bubble) return;
+    renderPending = true;
+    const isLarge = latestPartial.length > 4000;
+    const delaySchedule = isLarge
+      ? (fn) => setTimeout(fn, 80)
+      : (typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16));
+
+    delaySchedule(() => {
+      renderPending = false;
+      if (streamEnded || !aiDom?.bubble) return;
+      const parsed = parseModelOutput(latestPartial, { extraReasoning: latestReasoning });
+      aiDom.bubble.dataset.rawContent = parsed.answer || latestPartial;
+      aiDom.bubble.innerHTML = renderAiMessageHtml(latestPartial, {
+        extraReasoning: latestReasoning,
+        isStreaming: true,
+        lang
+      });
+      if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
+    });
+  };
 
   const context = {
     workspace: ws,
@@ -889,49 +1306,84 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
     pageDiff: activePageDiff,
     screenshot: activeScreenshot,
     hasScreenshot: Boolean(activeScreenshot?.dataUrl),
-    sessionSummary: session.summary
+    sessionSummary: session.summary,
+    lang,
+    responseStyle: appSettings?.responseStyle || 'concise'
   };
 
   try {
     const historyForRequest = session.messages.slice(0, -1);
-    const res = await generateResponse({
+    const res = await runConversationWorkflow({
+      workspaceId: ws.id,
+      sessionId: session.id,
+      forcedModelKey: forcedKey,
       userMessage: text,
       model,
-      settings: appSettings,
       history: historyForRequest,
+      generateResponseFn: generateResponse,
+      settings: appSettings,
       context,
       signal: activeAbortController.signal,
       onToken: (partialText) => {
         latestPartial = partialText;
-        if (!streamEnded && !rafScheduled && aiDom?.bubble) {
-          rafScheduled = true;
-          const scheduleFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn) => setTimeout(fn, 16);
-          scheduleFrame(() => {
-            rafScheduled = false;
-            if (streamEnded || !aiDom?.bubble) return;
-            aiDom.bubble.dataset.rawContent = latestPartial;
-            aiDom.bubble.innerHTML = mdToHtml(latestPartial);
-            if (chatScroll) chatScroll.scrollTop = chatScroll.scrollHeight;
-          });
+        scheduleStreamRender();
+      },
+      onReasoning: (partialReasoning) => {
+        latestReasoning = partialReasoning;
+        scheduleStreamRender();
+      },
+      onStep: (stepName, info) => {
+        const statusText = document.getElementById('thinking-status-text');
+        if (!statusText) return;
+        if (stepName === 'BACKOFF') {
+          statusText.textContent = lang === 'en'
+            ? `Rate limited — retrying (#${info.attempt})…`
+            : `Prekoračen limit — ponovni pokušaj (#${info.attempt})…`;
+        } else if (stepName === 'DISPATCH') {
+          statusText.textContent = t(lang, 'thinkingText');
         }
       }
     });
     streamEnded = true;
 
     if (res.ok) {
-      let finalText = res.text || '';
+      const parsedFinal = parseModelOutput(res.text || '', { extraReasoning: res.reasoning || latestReasoning });
+      let finalAnswer = parsedFinal.answer || res.text || '';
+      const notices = [];
+
       if (res.visionSkippedWarning) {
-        finalText = `> ℹ️ *Napomena: Aktivni provajder (${res.provider}) ne podržava slike — odgovor je zasnovan samo na tekstualnom kontekstu.*\n\n${finalText}`;
+        notices.push(lang === 'en'
+          ? `> ℹ️ *Note: Active provider (${res.provider}) does not support images — reply uses text context only.*`
+          : `> ℹ️ *Napomena: Aktivni provajder (${res.provider}) ne podržava slike — odgovor je zasnovan samo na tekstualnom kontekstu.*`);
       }
+
+      if (Array.isArray(res.attempts) && res.attempts.length > 1) {
+        const failed = res.attempts.slice(0, -1)
+          .map((a) => `${a.provider} (${a.status || a.errorCode || 'err'})`)
+          .join(', ');
+        notices.push(lang === 'en'
+          ? `> ⚡ *${res.provider} (${res.model}) · fallback after: ${failed}*`
+          : `> ⚡ *${res.provider} (${res.model}) · fallback posle: ${failed}*`);
+      }
+
+      if (notices.length > 0) {
+        finalAnswer = `${notices.join('\n')}\n\n${finalAnswer}`;
+      }
+
       if (aiDom?.bubble) {
-        aiDom.bubble.dataset.rawContent = finalText;
-        aiDom.bubble.innerHTML = mdToHtml(finalText);
+        aiDom.bubble.dataset.rawContent = finalAnswer;
+        aiDom.bubble.innerHTML = renderAiMessageHtml(finalAnswer, {
+          extraReasoning: parsedFinal.reasoning,
+          isStreaming: false,
+          lang
+        });
       }
 
       session.messages.push({
         id: `msg_${Date.now()}_a`,
         role: 'assistant',
-        content: finalText,
+        content: finalAnswer,
+        ...(parsedFinal.reasoning ? { reasoning: parsedFinal.reasoning } : {}),
         modelKey: model.key,
         timestamp: new Date().toISOString()
       });
@@ -946,19 +1398,26 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
       renderWorkspaceAndSessionBars();
       renderMemoryPanel();
     } else if (res.errorCode === 'aborted') {
-      const partial = latestPartial.trim();
-      const abortNote = partial
-        ? `${partial}\n\n*(Generisanje zaustavljeno.)*`
-        : '⏹ *Generisanje je zaustavljeno.*';
+      const parsedPartial = parseModelOutput(latestPartial, { extraReasoning: latestReasoning });
+      const partial = parsedPartial.answer.trim();
+      const abortSuffix = lang === 'en' ? '*(Generation stopped.)*' : '*(Generisanje zaustavljeno.)*';
+      const abortEmpty = lang === 'en' ? '⏹ *Generation stopped.*' : '⏹ *Generisanje je zaustavljeno.*';
+      const abortNote = partial ? `${partial}\n\n${abortSuffix}` : abortEmpty;
+
       if (aiDom?.bubble) {
         aiDom.bubble.dataset.rawContent = abortNote;
-        aiDom.bubble.innerHTML = mdToHtml(abortNote);
+        aiDom.bubble.innerHTML = renderAiMessageHtml(abortNote, {
+          extraReasoning: parsedPartial.reasoning,
+          isStreaming: false,
+          lang
+        });
       }
       if (partial) {
         session.messages.push({
           id: `msg_${Date.now()}_a`,
           role: 'assistant',
           content: abortNote,
+          ...(parsedPartial.reasoning ? { reasoning: parsedPartial.reasoning } : {}),
           modelKey: model.key,
           timestamp: new Date().toISOString()
         });
@@ -967,14 +1426,14 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
     } else {
       if (aiDom?.wrapper) aiDom.wrapper.remove();
       lastFailedRequest = { userMessage: text, model, context };
-      showApiError(`${res.provider} (${res.status || res.errorCode}): ${res.errorMessage}`);
+      showApiError(`${res.provider || 'AI'} (${res.status || res.errorCode || 'err'}): ${res.errorMessage}`);
       await saveStore(appStore);
     }
   } catch (err) {
     streamEnded = true;
     if (aiDom?.wrapper) aiDom.wrapper.remove();
     lastFailedRequest = { userMessage: text, model, context };
-    showApiError(`Neočekivana greška: ${err.message}`);
+    showApiError(`${lang === 'en' ? 'Unexpected error' : 'Neočekivana greška'}: ${err.message}`);
   } finally {
     activeAbortController = null;
     setSendingUi(false);
@@ -986,19 +1445,35 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
 // ── Podešavanja UI pomoćnici ────────────────────────────────────────────────
 
 function syncSettingsFormFromState() {
+  const langEl = document.getElementById('select-lang');
   const themeEl = document.getElementById('setting-theme');
+  const styleEl = document.getElementById('setting-response-style');
   const autoMemEl = document.getElementById('setting-auto-memory');
   const provEl = document.getElementById('setting-provider');
+
   const gemKeyEl = document.getElementById('setting-gemini-key');
-  const gemModelEl = document.getElementById('setting-gemini-model');
   const gemCustomEl = document.getElementById('setting-gemini-custom-model');
+
+  const agyKeyEl = document.getElementById('setting-antigravity-key');
+  const agyBaseEl = document.getElementById('setting-antigravity-base-model');
+
+  const ollKeyEl = document.getElementById('setting-ollama-cloud-key');
+  const ollModelEl = document.getElementById('setting-ollama-cloud-model');
+
+  const misKeyEl = document.getElementById('setting-mistral-key');
+  const misModelEl = document.getElementById('setting-mistral-model');
+
+  const presetEl = document.getElementById('setting-openai-preset');
   const openAiEpEl = document.getElementById('setting-openai-endpoint');
   const openAiModelEl = document.getElementById('setting-openai-model');
   const openAiKeyEl = document.getElementById('setting-openai-key');
+
   const hfModelEl = document.getElementById('setting-hf-model');
   const hfTokenEl = document.getElementById('setting-hf-token');
 
+  if (langEl) langEl.value = getLang();
   if (themeEl) themeEl.value = appSettings.theme || 'auto';
+  if (styleEl) styleEl.value = appSettings.responseStyle || 'concise';
   if (autoMemEl) autoMemEl.checked = appSettings.autoExtractMemory !== false;
 
   const prov = appSettings.provider === 'colab' ? 'openai_compatible' : (appSettings.provider || 'gemini');
@@ -1006,32 +1481,43 @@ function syncSettingsFormFromState() {
   updateProviderVisibility(prov);
 
   if (gemKeyEl) gemKeyEl.value = appSettings.geminiApiKey || '';
-  if (gemModelEl) {
-    const knownIds = new Set(GEMINI_MODELS.map((m) => m.id));
-    if (appSettings.geminiModel === 'custom' || !knownIds.has(appSettings.geminiModel)) {
-      gemModelEl.value = 'custom';
-      if (gemCustomEl) gemCustomEl.value = appSettings.geminiCustomModel || appSettings.geminiModel || '';
-    } else {
-      gemModelEl.value = appSettings.geminiModel;
-      if (gemCustomEl) gemCustomEl.value = appSettings.geminiCustomModel || '';
-    }
-    updateCustomGeminiVisibility(gemModelEl.value);
-  }
+  if (gemCustomEl) gemCustomEl.value = appSettings.geminiCustomModel || '';
 
+  if (agyKeyEl) agyKeyEl.value = appSettings.antigravityApiKey || '';
+  if (agyBaseEl) agyBaseEl.value = appSettings.antigravityBaseModel || 'gemini-4-hydrogen';
+
+  if (ollKeyEl) ollKeyEl.value = appSettings.ollamaCloudApiKey || '';
+  if (ollModelEl) ollModelEl.value = appSettings.ollamaCloudModel || 'qwen3:32b';
+
+  if (misKeyEl) misKeyEl.value = appSettings.mistralApiKey || '';
+  if (misModelEl) misModelEl.value = appSettings.mistralModel || 'mistral-small-latest';
+
+  if (presetEl) presetEl.value = appSettings.openaiPreset || 'ollama_local';
   if (openAiEpEl) openAiEpEl.value = appSettings.colabEndpoint || 'http://localhost:11434/v1';
   if (openAiModelEl) openAiModelEl.value = appSettings.colabModel || 'gemma2:latest';
   if (openAiKeyEl) openAiKeyEl.value = appSettings.colabToken || '';
+
   if (hfModelEl) hfModelEl.value = appSettings.hfModel || 'google/gemma-2-2b-it';
   if (hfTokenEl) hfTokenEl.value = appSettings.hfToken || '';
+
+  syncCatalogDropdownsFromSettings();
+  syncQuickSwitcherFromSettings();
 }
 
 function updateProviderVisibility(prov) {
-  const gGem = document.getElementById('group-gemini');
-  const gOpenAi = document.getElementById('group-openai');
-  const gHf = document.getElementById('group-hf');
-  if (gGem) gGem.hidden = prov !== 'gemini';
-  if (gOpenAi) gOpenAi.hidden = prov !== 'openai_compatible' && prov !== 'colab';
-  if (gHf) gHf.hidden = prov !== 'huggingface';
+  const groups = {
+    auto: document.getElementById('group-auto'),
+    gemini: document.getElementById('group-gemini'),
+    antigravity: document.getElementById('group-antigravity'),
+    ollama_cloud: document.getElementById('group-ollama-cloud'),
+    mistral: document.getElementById('group-mistral'),
+    openai_compatible: document.getElementById('group-openai'),
+    huggingface: document.getElementById('group-hf')
+  };
+  for (const [key, el] of Object.entries(groups)) {
+    if (!el) continue;
+    el.hidden = key !== (prov === 'colab' ? 'openai_compatible' : prov);
+  }
 }
 
 function updateCustomGeminiVisibility(modelVal) {
@@ -1039,14 +1525,30 @@ function updateCustomGeminiVisibility(modelVal) {
   if (customGroup) customGroup.hidden = modelVal !== 'custom';
 }
 
+function updateAntigravityBaseVisibility(agentVal) {
+  const baseGroup = document.getElementById('group-antigravity-base');
+  if (baseGroup) baseGroup.hidden = String(agentVal || '').startsWith('deep-research');
+}
+
 function readSettingsFromForm() {
   return {
+    ...(appSettings || {}),
+    lang: resolveLang(document.getElementById('select-lang')?.value || appSettings?.lang),
+    responseStyle: document.getElementById('setting-response-style')?.value === 'detailed' ? 'detailed' : 'concise',
     provider: document.getElementById('setting-provider')?.value || 'gemini',
     theme: document.getElementById('setting-theme')?.value || 'auto',
     autoExtractMemory: Boolean(document.getElementById('setting-auto-memory')?.checked),
     geminiApiKey: document.getElementById('setting-gemini-key')?.value?.trim() || '',
     geminiModel: document.getElementById('setting-gemini-model')?.value || 'gemini-4-hydrogen',
     geminiCustomModel: document.getElementById('setting-gemini-custom-model')?.value?.trim() || '',
+    antigravityApiKey: document.getElementById('setting-antigravity-key')?.value?.trim() || '',
+    antigravityModel: document.getElementById('setting-antigravity-model')?.value || 'antigravity-preview-09-2026',
+    antigravityBaseModel: document.getElementById('setting-antigravity-base-model')?.value || 'gemini-4-hydrogen',
+    ollamaCloudApiKey: document.getElementById('setting-ollama-cloud-key')?.value?.trim() || '',
+    ollamaCloudModel: document.getElementById('setting-ollama-cloud-model')?.value?.trim() || 'qwen3:32b',
+    mistralApiKey: document.getElementById('setting-mistral-key')?.value?.trim() || '',
+    mistralModel: document.getElementById('setting-mistral-model')?.value?.trim() || 'mistral-small-latest',
+    openaiPreset: document.getElementById('setting-openai-preset')?.value || 'ollama_local',
     colabEndpoint: document.getElementById('setting-openai-endpoint')?.value?.trim() || 'http://localhost:11434/v1',
     colabModel: document.getElementById('setting-openai-model')?.value?.trim() || 'gemma2:latest',
     colabToken: document.getElementById('setting-openai-key')?.value?.trim() || '',
@@ -1074,9 +1576,10 @@ async function init() {
   appSettings = await loadSettings();
   applyTheme(appSettings.theme);
 
-  renderQuickTemplates();
   syncSettingsFormFromState();
+  applyLanguage(appSettings.lang);
   renderAllViews();
+  await checkPendingRecoveryBanner();
 
   // Tabovi
   document.querySelectorAll('.tab').forEach((tab) => {
@@ -1105,7 +1608,7 @@ async function init() {
   document.getElementById('btn-export-md')?.addEventListener('click', () => {
     const ws = getActiveWorkspace(appStore);
     const session = getActiveSession(ws);
-    const md = formatConversationMarkdown({ workspace: ws, session });
+    const md = formatConversationMarkdown({ workspace: ws, session, lang: getLang() });
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const slug = ws.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'sesija';
@@ -1118,7 +1621,8 @@ async function init() {
 
   async function startNewSessionInActiveWorkspace() {
     const ws = getActiveWorkspace(appStore);
-    addSession(ws, `Sesija ${ws.sessions.length + 1}`);
+    const label = getLang() === 'en' ? 'Session' : 'Sesija';
+    addSession(ws, `${label} ${ws.sessions.length + 1}`);
     hideApiError();
     hideAutoMemoryToast();
     await saveStore(appStore);
@@ -1129,6 +1633,50 @@ async function init() {
 
   document.getElementById('btn-new-session-header')?.addEventListener('click', startNewSessionInActiveWorkspace);
   document.getElementById('btn-new-session')?.addEventListener('click', startNewSessionInActiveWorkspace);
+
+  // Chat quick controls: Concise/Detailed toggle + Provider + Model switcher
+  document.getElementById('toggle-concise')?.addEventListener('click', async () => {
+    appSettings.responseStyle = appSettings.responseStyle === 'detailed' ? 'concise' : 'detailed';
+    appSettings = await saveSettings(appSettings);
+    updateResponseStyleUi(appSettings.responseStyle);
+  });
+
+  document.getElementById('select-provider')?.addEventListener('change', async (e) => {
+    appSettings.provider = e.target.value;
+    appSettings = await saveSettings(appSettings);
+    syncSettingsFormFromState();
+    updateScreenshotBar();
+  });
+
+  document.getElementById('select-quick-model')?.addEventListener('change', async (e) => {
+    const modelId = e.target.value;
+    const prov = appSettings.provider;
+    if (prov === 'gemini') appSettings.geminiModel = modelId;
+    else if (prov === 'antigravity') appSettings.antigravityModel = modelId;
+    else if (prov === 'ollama_cloud') appSettings.ollamaCloudModel = modelId;
+    else if (prov === 'mistral') appSettings.mistralModel = modelId;
+    else if (prov === 'huggingface') appSettings.hfModel = modelId;
+    else if (prov === 'openai_compatible') appSettings.colabModel = modelId;
+    appSettings = await saveSettings(appSettings);
+    syncSettingsFormFromState();
+    updateScreenshotBar();
+  });
+
+  // Recovery banner
+  document.getElementById('btn-recovery-resume')?.addEventListener('click', async () => {
+    const run = pendingRecoveryRun;
+    pendingRecoveryRun = null;
+    document.getElementById('recovery-banner')?.classList.add('hidden');
+    await clearAllRuns();
+    if (run?.userMessage) {
+      await sendMessage(run.userMessage, run.forcedModelKey || null);
+    }
+  });
+  document.getElementById('btn-recovery-discard')?.addEventListener('click', async () => {
+    pendingRecoveryRun = null;
+    document.getElementById('recovery-banner')?.classList.add('hidden');
+    await clearAllRuns();
+  });
 
   function resetWorkspaceContextUi() {
     activePageContext = null;
@@ -1238,7 +1786,9 @@ async function init() {
     if (!session.messages || session.messages.length === 0) return;
 
     if (appSettings?.provider === 'deterministic') {
-      showApiError('AI sažimanje zahteva online AI provajdera u Podešavanjima.');
+      showApiError(getLang() === 'en'
+        ? 'AI summarization requires an online AI provider in Settings.'
+        : 'AI sažimanje zahteva online AI provajdera u Podešavanjima.');
       return;
     }
 
@@ -1249,12 +1799,16 @@ async function init() {
     if (sumBtn2) sumBtn2.disabled = true;
     try {
       const transcript = session.messages
-        .map((m) => `${m.role === 'user' ? 'Korisnik' : 'Asistent'}: ${(m.content || '').slice(0, 600)}`)
+        .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${(m.content || '').slice(0, 600)}`)
         .join('\n\n');
+      const prompt = getLang() === 'en'
+        ? `Summarize the key facts, decisions, errors and conclusions from this session in 5-8 crisp bullet points:\n\n${transcript}`
+        : `Sažmi najvažnije činjenice, odluke, greške i zaključke ove sesije u 5-8 kratkih tačaka na jeziku razgovora:\n\n${transcript}`;
       const res = await generateResponse({
-        userMessage: `Sažmi najvažnije činjenice, odluke, greške i zaključke ove sesije u 5-8 kratkih tačaka na jeziku razgovora:\n\n${transcript}`,
+        userMessage: prompt,
         model: MENTAL_MODELS.Coworker,
-        settings: appSettings
+        settings: appSettings,
+        context: { lang: getLang(), responseStyle: 'concise' }
       });
       if (res.ok && !res.isOfflineFallback) {
         session.summary = res.text.trim();
@@ -1263,7 +1817,7 @@ async function init() {
         renderMemoryPanel();
         switchTab('tab-memory');
       } else {
-        showApiError(res.errorMessage || 'AI sažimanje nije uspelo.');
+        showApiError(res.errorMessage || 'AI summarization failed.');
       }
     } finally {
       isSummarizing = false;
@@ -1296,11 +1850,8 @@ async function init() {
     const granted = await requestHttpOriginPermissionFromClick(origin);
     if (granted) {
       hideTabError();
-      if (retryAction === 'screenshot') {
-        await requestTabScreenshot();
-      } else {
-        await requestActivePageContext();
-      }
+      if (retryAction === 'screenshot') await requestTabScreenshot();
+      else await requestActivePageContext();
     }
   });
   document.getElementById('btn-dismiss-tab-error')?.addEventListener('click', hideTabError);
@@ -1372,8 +1923,9 @@ async function init() {
       const code = codeEl ? codeEl.textContent : '';
       try {
         await navigator.clipboard.writeText(code || '');
-        copyCodeBtn.textContent = 'Kopirano!';
-        setTimeout(() => { copyCodeBtn.textContent = 'Kopiraj'; }, 1800);
+        const isEn = getLang() === 'en';
+        copyCodeBtn.textContent = isEn ? 'Copied!' : 'Kopirano!';
+        setTimeout(() => { copyCodeBtn.textContent = isEn ? 'Copy' : 'Kopiraj'; }, 1800);
       } catch {
         // Ignoriši
       }
@@ -1384,7 +1936,7 @@ async function init() {
   function flashSavedLabel(btnId, defaultLabel) {
     const btn = document.getElementById(btnId);
     if (!btn) return;
-    btn.textContent = '✓ Sačuvano';
+    btn.textContent = getLang() === 'en' ? '✓ Saved' : '✓ Sačuvano';
     setTimeout(() => { btn.textContent = defaultLabel; }, 1500);
   }
 
@@ -1393,7 +1945,7 @@ async function init() {
     appStore.userProfile.name = val;
     await saveStore(appStore);
     renderActiveSessionChat();
-    flashSavedLabel('btn-save-user-name', 'Sačuvaj');
+    flashSavedLabel('btn-save-user-name', t(getLang(), 'btnSaveUserName'));
   });
 
   document.getElementById('btn-save-active-problem')?.addEventListener('click', async () => {
@@ -1405,7 +1957,7 @@ async function init() {
       : null;
     await saveStore(appStore);
     renderMemoryPanel();
-    flashSavedLabel('btn-save-active-problem', 'Sačuvaj problem');
+    flashSavedLabel('btn-save-active-problem', t(getLang(), 'btnSaveActiveProblem'));
   });
 
   document.getElementById('btn-clear-active-problem')?.addEventListener('click', async () => {
@@ -1565,15 +2117,64 @@ async function init() {
   });
 
   // ── Podešavanja tab ──
+  document.getElementById('select-lang')?.addEventListener('change', async (e) => {
+    appSettings.lang = resolveLang(e.target.value);
+    appSettings = await saveSettings(appSettings);
+    applyLanguage(appSettings.lang);
+    renderAllViews();
+  });
+
+  document.getElementById('setting-response-style')?.addEventListener('change', async (e) => {
+    appSettings.responseStyle = e.target.value === 'detailed' ? 'detailed' : 'concise';
+    appSettings = await saveSettings(appSettings);
+    updateResponseStyleUi(appSettings.responseStyle);
+  });
+
   document.getElementById('setting-provider')?.addEventListener('change', (e) => {
     updateProviderVisibility(e.target.value);
   });
   document.getElementById('setting-gemini-model')?.addEventListener('change', (e) => {
     updateCustomGeminiVisibility(e.target.value);
   });
+  document.getElementById('setting-antigravity-model')?.addEventListener('change', (e) => {
+    updateAntigravityBaseVisibility(e.target.value);
+  });
   document.getElementById('setting-theme')?.addEventListener('change', (e) => {
     applyTheme(e.target.value);
   });
+
+  // Sync select -> input za modele + OpenAI presets
+  document.getElementById('setting-ollama-cloud-model-select')?.addEventListener('change', (e) => {
+    const input = document.getElementById('setting-ollama-cloud-model');
+    if (input && e.target.value) input.value = e.target.value;
+  });
+  document.getElementById('setting-mistral-model-select')?.addEventListener('change', (e) => {
+    const input = document.getElementById('setting-mistral-model');
+    if (input && e.target.value) input.value = e.target.value;
+  });
+  document.getElementById('setting-hf-model-select')?.addEventListener('change', (e) => {
+    const input = document.getElementById('setting-hf-model');
+    if (input && e.target.value) input.value = e.target.value;
+  });
+  document.getElementById('setting-openai-model-select')?.addEventListener('change', (e) => {
+    const input = document.getElementById('setting-openai-model');
+    if (input && e.target.value) input.value = e.target.value;
+  });
+  document.getElementById('setting-openai-preset')?.addEventListener('change', (e) => {
+    const preset = OPENAI_PRESETS[e.target.value];
+    if (!preset) return;
+    const epEl = document.getElementById('setting-openai-endpoint');
+    const modEl = document.getElementById('setting-openai-model');
+    if (epEl && preset.endpoint) epEl.value = preset.endpoint;
+    if (modEl && preset.defaultModel) modEl.value = preset.defaultModel;
+  });
+
+  // Dinamičko osvežavanje kataloga modela
+  document.getElementById('btn-refresh-gemini-models')?.addEventListener('click', () => refreshProviderCatalog('gemini'));
+  document.getElementById('btn-refresh-ollama-cloud-models')?.addEventListener('click', () => refreshProviderCatalog('ollama_cloud'));
+  document.getElementById('btn-refresh-mistral-models')?.addEventListener('click', () => refreshProviderCatalog('mistral'));
+  document.getElementById('btn-refresh-hf-models')?.addEventListener('click', () => refreshProviderCatalog('huggingface'));
+  document.getElementById('btn-refresh-local-models')?.addEventListener('click', () => refreshProviderCatalog('openai_compatible'));
 
   document.getElementById('btn-save-settings')?.addEventListener('click', async () => {
     const nextSettings = readSettingsFromForm();
@@ -1583,14 +2184,22 @@ async function init() {
         await requestHttpOriginPermissionFromClick(origin);
       }
     }
+    const prevLang = getLang();
     appSettings = await saveSettings(nextSettings);
     applyTheme(appSettings.theme);
+    if (appSettings.lang !== prevLang) {
+      applyLanguage(appSettings.lang);
+      renderAllViews();
+    } else {
+      updateResponseStyleUi(appSettings.responseStyle);
+    }
+    syncQuickSwitcherFromSettings();
     updateScreenshotBar();
 
     const statusEl = document.getElementById('connection-status');
     if (statusEl) {
       statusEl.className = 'connection-status connection-status--success';
-      statusEl.textContent = '✓ Podešavanja su uspešno sačuvana!';
+      statusEl.textContent = `✓ ${t(getLang(), 'settingsSaved')}`;
       statusEl.classList.remove('hidden');
       setTimeout(() => statusEl.classList.add('hidden'), 3500);
     }
@@ -1606,24 +2215,27 @@ async function init() {
         const granted = await requestHttpOriginPermissionFromClick(origin);
         if (!granted) {
           statusEl.className = 'connection-status connection-status--error';
-          statusEl.textContent = `✗ Dozvola za ${origin} nije odobrena.`;
+          statusEl.textContent = `✗ ${origin} permission denied.`;
           statusEl.classList.remove('hidden');
           return;
         }
       }
     }
 
+    const isEn = getLang() === 'en';
     statusEl.className = 'connection-status connection-status--testing';
-    statusEl.textContent = '⏳ Provera povezivanja sa modelom...';
+    statusEl.textContent = isEn ? '⏳ Testing model connection...' : '⏳ Provera povezivanja sa modelom...';
     statusEl.classList.remove('hidden');
 
     const res = await testConnection({ settings: tempSettings });
     if (res.ok && !res.isOfflineFallback) {
       statusEl.className = 'connection-status connection-status--success';
-      statusEl.textContent = `✓ Konekcija uspešna! (${res.provider}: ${res.model}, ${res.latencyMs}ms)`;
+      statusEl.textContent = `${t(getLang(), 'connectionOk', `${res.provider}: ${res.model}`)} (${res.latencyMs}ms)`;
     } else if (res.ok && res.isOfflineFallback) {
       statusEl.className = 'connection-status connection-status--testing';
-      statusEl.textContent = `ℹ️ Aktivan je Deterministički Offline mod (${res.latencyMs}ms). Mreža se ne koristi.`;
+      statusEl.textContent = isEn
+        ? `ℹ️ Deterministic Offline mode active (${res.latencyMs}ms). Zero network calls.`
+        : `ℹ️ Aktivan je Deterministički Offline mod (${res.latencyMs}ms). Mreža se ne koristi.`;
     } else {
       statusEl.className = 'connection-status connection-status--error';
       statusEl.textContent = `✗ ${res.provider} (${res.status || res.errorCode}): ${res.errorMessage}`;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   MENTAL_MODELS,
   PROMPT_TEMPLATES,
+  getPromptTemplates,
   normalizeForMatch,
   selectModel,
   buildSystemPrompt
@@ -154,4 +155,21 @@ test('buildSystemPrompt toggles CILJEVI I VERIFIKACIJA by pending goals and hand
   });
   assert.doesNotMatch(spoofedPageGoalsPrompt, /CILJEVI I VERIFIKACIJA/);
   assert.match(spoofedPageGoalsPrompt, /\[AKTIVNI CILJEVI\]: fake text/);
+});
+
+
+test('V3 buildSystemPrompt supports concise vs detailed, en vs sr language, quad-backtick PromptArchitect, and untrusted isolation', () => {
+  const conciseSr = buildSystemPrompt(MENTAL_MODELS.Coworker, { responseStyle: 'concise', lang: 'sr' });
+  assert.match(conciseSr, /Sažet Coworker|sažet/i);
+
+  const detailedEn = buildSystemPrompt(MENTAL_MODELS.Coworker, { responseStyle: 'detailed', lang: 'en' });
+  assert.match(detailedEn, /RESPONSE RULES:/);
+  assert.match(detailedEn, /Detailed Coworker/);
+
+  const archPrompt = buildSystemPrompt(MENTAL_MODELS.PromptArchitect, { lang: 'en' });
+  assert.match(archPrompt, /````markdown/);
+
+  const enTemplates = getPromptTemplates('en');
+  assert.equal(enTemplates.length, 3);
+  assert.match(enTemplates[0].label, /Build agent prompt/);
 });

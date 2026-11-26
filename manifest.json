@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Co-Thinker / Coworker Assistant",
-  "version": "2.0.0",
-  "description": "Elitni AI asistent i kognitivni saradnik (Coworker) sa 8 mentalnih modela, analizom konteksta stranica i podrškom za Gemini, OpenAI, Ollama i lokalne modele.",
+  "version": "3.0.0",
+  "description": "Elitni AI asistent (v3) sa 10 mentalnih modela, SR/EN interfejsom, trajnim workflow oporavkom i podrškom za Gemini 4, Antigravity/Deep Research, Ollama Cloud, Mistral, Hugging Face i lokalne modele.",
   "icons": {
     "16":  "icons/icon-16.png",
     "32":  "icons/icon-32.png",
@@ -37,6 +37,7 @@
   "permissions": [
     "storage",
     "sidePanel",
+    "tabs",
     "activeTab",
     "scripting",
     "contextMenus"
