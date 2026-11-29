@@ -928,4 +928,61 @@ test('Ollama Cloud uses https://ollama.com/v1, fetches /api/tags, parses token u
   assert.equal(pingCalls, 1);
   assert.equal(pingNoFb.ok, false);
   assert.equal(pingNoFb.status, 429);
+
+  // 6. Auto-Model routing uses lightweight model for NaturalReply (no screenshot),
+  //    while ALWAYS keeping user's full selected model for PromptArchitect and screenshots
+  const routedUrls = [];
+  const replyRouted = await generateResponse({
+    userMessage: 'Reply casually on Discord',
+    model: MENTAL_MODELS.NaturalReply,
+    settings: {
+      provider: 'gemini',
+      geminiApiKey: 'AIzaTest',
+      geminiModel: 'gemini-4-hydrogen',
+      autoModelRouting: true
+    },
+    fetchImpl: async (url) => {
+      routedUrls.push(url);
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Got it, shipping soon.' }] } }] }), { status: 200 });
+    }
+  });
+  assert.equal(replyRouted.ok, true);
+  assert.equal(replyRouted.model, 'gemini-3.5-flash-lite');
+  assert.match(routedUrls[0], /gemini-3\.5-flash-lite/);
+
+  const promptFull = await generateResponse({
+    userMessage: 'Napravi mi prompt za Antigravity',
+    model: MENTAL_MODELS.PromptArchitect,
+    settings: {
+      provider: 'gemini',
+      geminiApiKey: 'AIzaTest',
+      geminiModel: 'gemini-4-hydrogen',
+      autoModelRouting: true
+    },
+    fetchImpl: async (url) => {
+      routedUrls.push(url);
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: '## Goal\nDo X' }] } }] }), { status: 200 });
+    }
+  });
+  assert.equal(promptFull.ok, true);
+  assert.equal(promptFull.model, 'gemini-4-hydrogen');
+  assert.match(routedUrls[1], /gemini-4-hydrogen/);
+
+  const visionFull = await generateResponse({
+    userMessage: 'Reply based on screenshot',
+    model: MENTAL_MODELS.NaturalReply,
+    settings: {
+      provider: 'gemini',
+      geminiApiKey: 'AIzaTest',
+      geminiModel: 'gemini-4-hydrogen',
+      autoModelRouting: true
+    },
+    context: { screenshot: { dataUrl: 'data:image/jpeg;base64,AAAA', mimeType: 'image/jpeg' } },
+    fetchImpl: async (url) => {
+      routedUrls.push(url);
+      return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Checked screenshot.' }] } }] }), { status: 200 });
+    }
+  });
+  assert.equal(visionFull.ok, true);
+  assert.equal(visionFull.model, 'gemini-4-hydrogen');
 });

@@ -52,6 +52,7 @@ test('createDefaultStore returns fresh isolated references', () => {
   assert.equal(createDefaultSettings().ollamaCloudKey, '');
   assert.equal(createDefaultSettings().fallbackProvider, 'none');
   assert.equal(createDefaultSettings().tokenSaverMode, true);
+  assert.equal(createDefaultSettings().autoModelRouting, true);
   assert.equal(MAX_SNAPSHOT_TEXT_CHARS, 6000);
 });
 

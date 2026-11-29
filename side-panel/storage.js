@@ -162,6 +162,10 @@ function normalizeSettings(rawSettings) {
     out.tokenSaverMode = rawSettings.tokenSaverMode;
   }
 
+  if (typeof rawSettings.autoModelRouting === 'boolean') {
+    out.autoModelRouting = rawSettings.autoModelRouting;
+  }
+
   return out;
 }
 
@@ -246,6 +250,7 @@ export function createDefaultSettings() {
     hfToken: '',
     fallbackProvider: 'none',
     tokenSaverMode: true,
+    autoModelRouting: true,
     theme: 'auto',
     autoExtractMemory: true
   };

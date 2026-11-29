@@ -765,6 +765,37 @@ function extractGeminiUsage(data) {
   return data?.usageMetadata || null;
 }
 
+function resolveEffectiveGeminiModel(settings, model, context, isPing) {
+  const selected = resolveGeminiModel(settings);
+  if (
+    !isPing
+    && settings?.autoModelRouting === true
+    && model?.key === 'NaturalReply'
+    && !hasScreenshotContext(context)
+    && settings?.geminiModel !== 'custom'
+    && selected !== 'gemini-3.5-flash-lite'
+  ) {
+    return 'gemini-3.5-flash-lite';
+  }
+  return selected;
+}
+
+function resolveEffectiveOllamaCloudModel(settings, model, context, isPing) {
+  const selected = (typeof settings?.ollamaCloudModel === 'string' && settings.ollamaCloudModel.trim())
+    ? settings.ollamaCloudModel.trim()
+    : OLLAMA_CLOUD_MODELS[0];
+  if (
+    !isPing
+    && settings?.autoModelRouting === true
+    && model?.key === 'NaturalReply'
+    && !hasScreenshotContext(context)
+    && selected === OLLAMA_CLOUD_MODELS[0]
+  ) {
+    return 'deepseek-v4.1-flash';
+  }
+  return selected;
+}
+
 async function executeGemini({
   userMessage,
   model,
@@ -778,7 +809,7 @@ async function executeGemini({
   startedAt,
   isPing = false
 }) {
-  const geminiModel = resolveGeminiModel(settings);
+  const geminiModel = resolveEffectiveGeminiModel(settings, model, context, isPing);
   const apiKey = typeof settings?.geminiApiKey === 'string' ? settings.geminiApiKey.trim() : '';
 
   if (!apiKey) {
@@ -1122,9 +1153,7 @@ async function executeOllamaCloud({
   startedAt,
   isPing = false
 }) {
-  const modelId = (typeof settings?.ollamaCloudModel === 'string' && settings.ollamaCloudModel.trim())
-    ? settings.ollamaCloudModel.trim()
-    : OLLAMA_CLOUD_MODELS[0];
+  const modelId = resolveEffectiveOllamaCloudModel(settings, model, context, isPing);
   const token = typeof settings?.ollamaCloudKey === 'string' ? settings.ollamaCloudKey.trim() : '';
 
   if (!token) {

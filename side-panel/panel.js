@@ -1034,14 +1034,14 @@ async function sendMessage(customText = null, customForcedModel = null, extraPag
       await saveStore(appStore);
     } else {
       if (aiDom?.wrapper) aiDom.wrapper.remove();
-      lastFailedRequest = { userMessage: text, model, context };
+      lastFailedRequest = { userMessage: text, model, context, lightweightContext: Boolean(options?.lightweightContext) };
       showApiError(`${res.provider} (${res.status || res.errorCode}): ${res.errorMessage}`);
       await saveStore(appStore);
     }
   } catch (err) {
     streamEnded = true;
     if (aiDom?.wrapper) aiDom.wrapper.remove();
-    lastFailedRequest = { userMessage: text, model, context };
+    lastFailedRequest = { userMessage: text, model, context, lightweightContext: Boolean(options?.lightweightContext) };
     showApiError(`Neočekivana greška: ${err.message}`);
   } finally {
     activeAbortController = null;
@@ -1070,6 +1070,7 @@ function syncSettingsFormFromState() {
   const themeEl = document.getElementById('setting-theme');
   const autoMemEl = document.getElementById('setting-auto-memory');
   const tokenSaverEl = document.getElementById('setting-token-saver');
+  const autoModelEl = document.getElementById('setting-auto-model-routing');
   const provEl = document.getElementById('setting-provider');
   const quickProvEl = document.getElementById('quick-provider');
   const gemKeyEl = document.getElementById('setting-gemini-key');
@@ -1087,6 +1088,7 @@ function syncSettingsFormFromState() {
   if (themeEl) themeEl.value = appSettings.theme || 'auto';
   if (autoMemEl) autoMemEl.checked = appSettings.autoExtractMemory !== false;
   if (tokenSaverEl) tokenSaverEl.checked = appSettings.tokenSaverMode !== false;
+  if (autoModelEl) autoModelEl.checked = appSettings.autoModelRouting !== false;
   updateTokenSaverUi(appSettings.tokenSaverMode !== false);
 
   const prov = appSettings.provider === 'colab' ? 'openai_compatible' : (appSettings.provider || 'gemini');
@@ -1139,6 +1141,7 @@ function readSettingsFromForm() {
     theme: document.getElementById('setting-theme')?.value || 'auto',
     autoExtractMemory: Boolean(document.getElementById('setting-auto-memory')?.checked),
     tokenSaverMode: Boolean(document.getElementById('setting-token-saver')?.checked),
+    autoModelRouting: Boolean(document.getElementById('setting-auto-model-routing')?.checked),
     geminiApiKey: document.getElementById('setting-gemini-key')?.value?.trim() || '',
     geminiModel: document.getElementById('setting-gemini-model')?.value || 'gemini-4-hydrogen',
     geminiCustomModel: document.getElementById('setting-gemini-custom-model')?.value?.trim() || '',
@@ -1409,7 +1412,10 @@ async function init() {
   document.getElementById('btn-retry-api-error')?.addEventListener('click', async () => {
     if (!lastFailedRequest || isSending) return;
     const retryReq = lastFailedRequest;
-    await sendMessage(retryReq.userMessage, retryReq.model?.key || null, null, { isRetry: true });
+    await sendMessage(retryReq.userMessage, retryReq.model?.key || null, null, {
+      isRetry: true,
+      lightweightContext: Boolean(retryReq.lightweightContext)
+    });
   });
   document.getElementById('btn-show-offline-fallback')?.addEventListener('click', async () => {
     if (!lastFailedRequest) return;

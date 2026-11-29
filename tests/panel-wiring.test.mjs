@@ -18,6 +18,7 @@ test('panel.html declares all 4 accessible tabs, PromptArchitect mode, and updat
   assert.match(html, /ollama_cloud/);
   assert.match(html, /quick-provider/);
   assert.match(html, /toggle-token-saver/);
+  assert.match(html, /setting-auto-model-routing/);
   assert.match(html, /btn-retry-api-error/);
   assert.match(html, /gemini-4-hydrogen/);
   assert.match(html, /value="custom"/);
