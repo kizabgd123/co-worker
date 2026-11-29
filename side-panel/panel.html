@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="sr" data-theme="auto">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kiza Worker</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <!-- Zaglavlje -->
+  <header class="header">
+    <div class="header-brand">
+      <span class="header-icon" aria-hidden="true">🧠</span>
+      <div>
+        <span class="header-title">Kiza Worker</span>
+        <span class="header-subtitle">AI Assistant v4</span>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button type="button" id="btn-inspect-page" class="icon-btn" aria-label="Analiziraj aktivnu stranicu" title="Analiziraj aktivnu stranicu">📄</button>
+      <button type="button" id="btn-theme-toggle" class="icon-btn" aria-label="Promeni temu" title="Tema (Auto / Svetla / Tamna)">🌓</button>
+      <button type="button" id="btn-export-md" class="icon-btn" aria-label="Izvezi razgovor u Markdown" title="Izvezi razgovor (.md)">⬇</button>
+      <button type="button" id="btn-new-session-header" class="icon-btn" aria-label="Nova sesija" title="Nova sesija u aktivnom projektu">↺</button>
+    </div>
+  </header>
+
+  <!-- Traka radnih prostora i sesija -->
+  <section class="workspace-bar" aria-label="Radni prostori i sesije">
+    <div class="workspace-row">
+      <label for="select-workspace" class="sr-only">Aktivni radni prostor</label>
+      <select id="select-workspace" class="bar-select" title="Izaberite projekat / radni prostor"></select>
+      <button type="button" id="btn-new-workspace" class="bar-btn" title="Novi radni prostor" aria-label="Novi radni prostor">+</button>
+      <button type="button" id="btn-rename-workspace" class="bar-btn" title="Preimenuj radni prostor" aria-label="Preimenuj radni prostor">✎</button>
+      <button type="button" id="btn-delete-workspace" class="bar-btn bar-btn--danger" title="Obriši radni prostor" aria-label="Obriši radni prostor">🗑</button>
+    </div>
+
+    <div id="workspace-inline-form" class="inline-bar" hidden>
+      <input type="text" id="workspace-name-input" class="inline-input" placeholder="Naziv projekta..." maxlength="60" aria-label="Naziv radnog prostora">
+      <button type="button" id="btn-save-workspace" class="btn-mini btn-mini--primary">Sačuvaj</button>
+      <button type="button" id="btn-cancel-workspace" class="btn-mini">Otkaži</button>
+    </div>
+
+    <div id="workspace-delete-confirm" class="inline-bar inline-bar--danger" hidden>
+      <span class="inline-bar-text">Obrisati projekat i svu njegovu memoriju?</span>
+      <button type="button" id="btn-confirm-delete-workspace" class="btn-mini btn-mini--danger">Sigurno</button>
+      <button type="button" id="btn-cancel-delete-workspace" class="btn-mini">Otkaži</button>
+    </div>
+
+    <div class="workspace-row">
+      <label for="select-session" class="sr-only">Aktivna sesija</label>
+      <select id="select-session" class="bar-select" title="Izaberite sesiju razgovora"></select>
+      <button type="button" id="btn-new-session" class="bar-btn bar-btn--text" title="Nova sesija">+ Sesija</button>
+      <button type="button" id="btn-summarize-session" class="bar-btn bar-btn--text" title="Sažmi starije poruke AI-jem">✨ Sažmi</button>
+      <button type="button" id="btn-delete-session" class="bar-btn bar-btn--danger" title="Obriši sesiju" aria-label="Obriši sesiju">🗑</button>
+    </div>
+
+    <div id="session-delete-confirm" class="inline-bar inline-bar--danger" hidden>
+      <span class="inline-bar-text">Obrisati ovu sesiju razgovora?</span>
+      <button type="button" id="btn-confirm-delete-session" class="btn-mini btn-mini--danger">Sigurno</button>
+      <button type="button" id="btn-cancel-delete-session" class="btn-mini">Otkaži</button>
+    </div>
+  </section>
+
+  <!-- Navigacioni tabovi (WAI-ARIA) -->
+  <div class="tabs-wrapper">
+    <div class="tab-list" role="tablist" aria-label="Kiza Worker paneli">
+      <button type="button" id="tab-chat" class="tab" aria-selected="true" role="tab" aria-controls="panel-chat">💬 Razgovor</button>
+      <button type="button" id="tab-memory" class="tab" aria-selected="false" role="tab" aria-controls="panel-memory">🧠 Memorija <span id="memory-tab-count" class="tab-count">0</span></button>
+      <button type="button" id="tab-goals" class="tab" aria-selected="false" role="tab" aria-controls="panel-goals">🎯 Ciljevi <span id="goals-tab-count" class="tab-count">0</span></button>
+      <button type="button" id="tab-settings" class="tab" aria-selected="false" role="tab" aria-controls="panel-settings">⚙️ Podešavanja</button>
+    </div>
+  </div>
+
+  <!-- Tab Panel: Chat -->
+  <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" class="panel panel--chat" tabindex="0">
+    <div class="model-control-bar">
+      <div class="mode-select-wrap">
+        <label for="select-mode" class="sr-only">Režim / Mentalni model</label>
+        <select id="select-mode" class="mode-select" title="Izaberite režim razmišljanja">
+          <option value="auto">⚡ Auto (Pametno prepoznavanje)</option>
+          <option value="Coworker" selected>🤝 Kiza Worker (Glavni saradnik)</option>
+          <option value="PromptArchitect">🎯 Prompt Architect (EN za agente)</option>
+          <option value="NaturalReply">💬 Natural Reply (EN komunikacija)</option>
+          <option value="FiveWhys">🔍 5 Whys (Root Cause analiza)</option>
+          <option value="FirstPrinciples">⚗️ First Principles (Prvi principi)</option>
+          <option value="Inversion">🔄 Inversion (Sprečavanje grešaka)</option>
+          <option value="Pareto">📊 Pareto (80/20 Poluga)</option>
+          <option value="OODALoop">⚡ OODA Loop (Brza akcija)</option>
+          <option value="Cynefin">🗺️ Cynefin (Kompleksnost)</option>
+          <option value="SecondOrder">🌊 Second-Order (Posledice)</option>
+          <option value="LadderOfInference">🪜 Ladder of Inference (Činjenice)</option>
+        </select>
+      </div>
+      <label for="quick-provider" class="sr-only">Brza promena provajdera</label>
+      <select id="quick-provider" class="quick-provider-select" title="Aktivni AI provajder">
+        <option value="gemini">Gemini</option>
+        <option value="ollama_cloud">Ollama Cloud</option>
+        <option value="openai_compatible">Lokalni / OpenAI</option>
+        <option value="huggingface">HF</option>
+        <option value="window_ai">Chrome AI</option>
+        <option value="deterministic">Offline</option>
+      </select>
+      <button type="button" id="toggle-token-saver" class="token-saver-pill is-active" aria-pressed="true" title="Štedi tokene (smanjuje broj poruka istorije i kontekst)">⚡ Štednja</button>
+      <span id="model-badge" class="model-badge hidden"></span>
+    </div>
+
+    <!-- Baner zakačenog konteksta stranice -->
+    <div id="page-context-banner" class="context-banner hidden">
+      <div class="context-banner-info">
+        <span class="context-banner-icon" aria-hidden="true">📄</span>
+        <span id="context-banner-title" class="context-banner-text">Kontekst stranice zakačen</span>
+        <span id="context-diff-badge" class="diff-badge hidden"></span>
+      </div>
+      <button type="button" id="btn-remove-context" class="context-banner-close" title="Ukloni kontekst" aria-label="Ukloni kontekst stranice">×</button>
+    </div>
+
+    <!-- Baner greške pristupa tabu / dozvole -->
+    <div id="tab-error-banner" class="notice-banner notice-banner--warning hidden" role="status">
+      <span id="tab-error-text" class="notice-banner-text"></span>
+      <div class="notice-banner-actions">
+        <button type="button" id="btn-grant-tab-permission" class="btn-mini btn-mini--primary hidden">Dozvoli pristup</button>
+        <button type="button" id="btn-dismiss-tab-error" class="context-banner-close" aria-label="Zatvori obaveštenje">×</button>
+      </div>
+    </div>
+
+    <!-- Scroll kontejner za poruke -->
+    <div id="chat-scroll" class="chat-scroll" aria-label="Istorija razgovora"></div>
+
+    <!-- Obaveštenje o automatski zapamćenim stavkama -->
+    <div id="auto-memory-toast" class="notice-banner notice-banner--info hidden" role="status">
+      <span id="auto-memory-toast-text" class="notice-banner-text"></span>
+      <div class="notice-banner-actions">
+        <button type="button" id="btn-undo-auto-memory" class="btn-mini">Poništi</button>
+        <button type="button" id="btn-dismiss-auto-memory" class="context-banner-close" aria-label="Zatvori obaveštenje">×</button>
+      </div>
+    </div>
+
+    <!-- Dijagnostički baner greške API-ja -->
+    <div id="api-error-banner" class="notice-banner notice-banner--error hidden" role="alert">
+      <span id="api-error-text" class="notice-banner-text"></span>
+      <div class="notice-banner-actions">
+        <button type="button" id="btn-retry-api-error" class="btn-mini btn-mini--primary">🔄 Pokušaj ponovo</button>
+        <button type="button" id="btn-show-offline-fallback" class="btn-mini">Prikaži offline smernice</button>
+        <button type="button" id="btn-dismiss-api-error" class="context-banner-close" aria-label="Zatvori grešku">×</button>
+      </div>
+    </div>
+
+    <!-- Indikator obrade u toku chata -->
+    <div id="thinking-overlay" class="thinking-overlay" hidden aria-live="polite" aria-label="Kiza Worker obrađuje upit">
+      <span class="thinking-text">Kiza Worker razmišlja</span>
+      <span class="thinking-dot"></span>
+      <span class="thinking-dot"></span>
+      <span class="thinking-dot"></span>
+    </div>
+
+    <!-- Pregled zakačenog screenshota (važi za sledeću poruku) -->
+    <div id="screenshot-preview-bar" class="screenshot-bar hidden">
+      <div class="screenshot-info">
+        <img id="screenshot-preview-img" class="screenshot-thumb" alt="Pregled snimka aktivnog taba">
+        <div class="screenshot-meta">
+          <span class="screenshot-label">📸 Snimak za sledeću poruku</span>
+          <span id="screenshot-vision-warning" class="screenshot-warning hidden">Izabrani provajder ne podržava slike — biće poslat samo tekst.</span>
+        </div>
+      </div>
+      <button type="button" id="btn-remove-screenshot" class="context-banner-close" title="Ukloni snimak" aria-label="Ukloni snimak">×</button>
+    </div>
+
+    <!-- Brzi šabloni / Prompt Architect čipovi -->
+    <div id="quick-templates" class="quick-templates" aria-label="Brzi šabloni"></div>
+
+    <!-- Oblast za unos poruke -->
+    <div class="input-area">
+      <button type="button" id="btn-attach-tab" class="action-attach-btn" title="Uvezi kontekst aktivnog taba" aria-label="Uvezi kontekst aktivnog taba">📄</button>
+      <button type="button" id="btn-capture-screenshot" class="action-attach-btn" title="Snimi vidljivi ekran taba" aria-label="Snimi vidljivi ekran taba">📸</button>
+      <label class="sr-only" for="user-input">Vaša poruka</label>
+      <textarea
+        id="user-input"
+        class="user-input"
+        placeholder="Postavite pitanje, opišite zadatak za agenta ili zakačite stranicu/ekran…"
+        rows="2"
+        aria-label="Polje za unos poruke"
+        maxlength="16000"
+      ></textarea>
+      <button type="button" id="btn-send" class="send-btn" aria-label="Pošalji poruku" disabled>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="22" y1="2" x2="11" y2="13"></line>
+          <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+        </svg>
+      </button>
+      <button type="button" id="btn-stop" class="stop-btn" aria-label="Zaustavi generisanje" title="Zaustavi generisanje" hidden>■</button>
+    </div>
+  </div>
+
+  <!-- Tab Panel: Memory -->
+  <div id="panel-memory" role="tabpanel" aria-labelledby="tab-memory" class="panel panel--memory" hidden tabindex="0">
+    <section class="memory-card">
+      <h2 class="section-title">Profil i aktivni problem</h2>
+      <div class="form-group">
+        <label class="form-label" for="memory-user-name">Vaše ime</label>
+        <div class="inline-field-row">
+          <input type="text" id="memory-user-name" class="form-input" placeholder="Kako da vam se obraćam?" maxlength="40">
+          <button type="button" id="btn-save-user-name" class="btn-secondary">Sačuvaj</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label class="form-label" for="memory-problem-title">Aktivni problem projekta</label>
+        <input type="text" id="memory-problem-title" class="form-input" placeholder="Kratak naslov problema ili zadatka" maxlength="120">
+        <textarea id="memory-problem-desc" class="form-input form-textarea" rows="2" placeholder="Detalji, ograničenja ili kontekst koji važi za sve sesije u ovom projektu..." maxlength="1000"></textarea>
+        <div class="form-actions">
+          <button type="button" id="btn-save-active-problem" class="btn-primary">Sačuvaj problem</button>
+          <button type="button" id="btn-clear-active-problem" class="btn-secondary">Očisti</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="memory-card">
+      <div class="section-header">
+        <h2 class="section-title">Sažetak starijih poruka sesije</h2>
+        <button type="button" id="btn-memory-summarize-ai" class="btn-mini btn-mini--primary">✨ Sažmi AI-jem</button>
+      </div>
+      <p id="memory-session-summary" class="summary-preview">Nema starijih poruka za sažimanje (pokreće se automatski nakon 12 poruka).</p>
+    </section>
+
+    <section class="memory-card">
+      <div class="section-header">
+        <h2 class="section-title">Trajna memorija projekta</h2>
+        <button type="button" id="btn-add-memory" class="add-goal-btn">+ Dodaj stavku</button>
+      </div>
+
+      <div id="memory-filters" class="filter-pills" role="group" aria-label="Filter memorije">
+        <button type="button" class="filter-pill is-active" data-kind="all">Sve</button>
+        <button type="button" class="filter-pill" data-kind="rule">Pravila</button>
+        <button type="button" class="filter-pill" data-kind="decision">Odluke</button>
+        <button type="button" class="filter-pill" data-kind="preference">Preferencije</button>
+        <button type="button" class="filter-pill" data-kind="fact">Činjenice</button>
+      </div>
+
+      <div id="memory-form" class="goal-form" hidden>
+        <input type="hidden" id="memory-edit-id" value="">
+        <label class="form-label" for="memory-kind">Kategorija</label>
+        <select id="memory-kind" class="form-select">
+          <option value="rule">Pravilo (Rule)</option>
+          <option value="decision">Odluka (Decision)</option>
+          <option value="preference">Preferencija (Preference)</option>
+          <option value="fact" selected>Činjenica (Fact)</option>
+        </select>
+        <label class="form-label" for="memory-text">Sadržaj stavke</label>
+        <textarea id="memory-text" class="form-input form-textarea" rows="2" placeholder="Npr. Uvek piši testove u node:test bez spoljnih biblioteka..." maxlength="400"></textarea>
+        <div class="form-actions">
+          <button type="button" id="btn-save-memory" class="btn-primary">Sačuvaj stavku</button>
+          <button type="button" id="btn-cancel-memory" class="btn-secondary">Otkaži</button>
+        </div>
+      </div>
+
+      <ul id="memory-list" class="goals-list" aria-label="Lista stavki memorije" aria-live="polite"></ul>
+      <p id="memory-empty" class="goals-empty" hidden>Memorija ovog projekta je trenutno prazna. Dodajte pravila, odluke ili činjenice koje model uvek treba da poštuje.</p>
+    </section>
+  </div>
+
+  <!-- Tab Panel: Goals -->
+  <div id="panel-goals" role="tabpanel" aria-labelledby="tab-goals" class="panel panel--goals" hidden tabindex="0">
+    <div class="goals-header">
+      <div>
+        <h2 class="goals-title">Aktivni ciljevi i zadaci</h2>
+        <p class="form-hint">Aktivni ciljevi se automatski šalju modelu u svakom upitu.</p>
+      </div>
+      <button type="button" id="btn-add-goal" class="add-goal-btn">+ Novi cilj</button>
+    </div>
+
+    <div id="goal-form" class="goal-form" hidden>
+      <input type="hidden" id="goal-edit-id" value="">
+      <label class="form-label" for="goal-text">Cilj / Zadatak</label>
+      <input type="text" id="goal-text" class="form-input" placeholder="Šta želite da postignete?" maxlength="200">
+      <label class="form-label" for="goal-criteria">Kriterijum uspeha (Verification criteria)</label>
+      <input type="text" id="goal-criteria" class="form-input" placeholder="Kako ćete znati da je zadatak uspešno završen?" maxlength="200">
+      <div class="form-actions">
+        <button type="button" id="btn-save-goal" class="btn-primary">Sačuvaj cilj</button>
+        <button type="button" id="btn-cancel-goal" class="btn-secondary">Otkaži</button>
+      </div>
+    </div>
+
+    <ul id="goals-list" class="goals-list" aria-label="Lista ciljeva" aria-live="polite"></ul>
+    <p id="goals-empty" class="goals-empty" hidden>Trenutno nema unetih ciljeva. Dodajte cilj kako biste pratili napredak.</p>
+  </div>
+
+  <!-- Tab Panel: Settings -->
+  <div id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel panel--settings" hidden tabindex="0">
+    <div class="settings-header">
+      <h2 class="settings-title">Konfiguracija i performanse AI modela</h2>
+      <p class="settings-subtitle">Izaberite provajdera, temu i pravila memorije</p>
+    </div>
+
+    <div class="settings-form">
+      <div class="form-group">
+        <label class="form-label" for="setting-theme">Tema prikaza</label>
+        <select id="setting-theme" class="form-select">
+          <option value="auto" selected>Automatska (prati sistem)</option>
+          <option value="light">Svetla tema</option>
+          <option value="dark">Tamna tema</option>
+        </select>
+      </div>
+
+      <div class="form-group checkbox-group">
+        <label class="checkbox-label" for="setting-auto-memory">
+          <input type="checkbox" id="setting-auto-memory" checked>
+          <span>Automatski izdvajaj eksplicitne direktive („Zapamti: …“, „Odluka: …“) u memoriju projekta</span>
+        </label>
+      </div>
+
+      <div class="form-group checkbox-group">
+        <label class="checkbox-label" for="setting-token-saver">
+          <input type="checkbox" id="setting-token-saver" checked>
+          <span>Štedljivi mod: smanjuje broj poruka istorije i budžet konteksta radi najmanje potrošnje tokena</span>
+        </label>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="setting-provider">AI Provajder</label>
+        <select id="setting-provider" class="form-select">
+          <option value="gemini" selected>Google Gemini API (Free Tier + Vision)</option>
+          <option value="ollama_cloud">Ollama Cloud (https://ollama.com/v1 — bez zauzimanja diska/RAM-a)</option>
+          <option value="openai_compatible">OpenAI / Lokalna Ollama / Local Server</option>
+          <option value="huggingface">Hugging Face Inference API</option>
+          <option value="window_ai">Chrome Built-in AI (Prompt API / LanguageModel)</option>
+          <option value="deterministic">Deterministički Offline mod (Bez mrežnih poziva)</option>
+        </select>
+      </div>
+
+      <!-- Google Gemini Grupa -->
+      <div id="group-gemini" class="provider-group">
+        <div class="form-group">
+          <label class="form-label" for="setting-gemini-key">Gemini API Ključ</label>
+          <input type="password" id="setting-gemini-key" class="form-input" placeholder="AIzaSy...">
+          <span class="form-hint">Ključ se šalje isključivo preko <code>x-goog-api-key</code> zaglavlja.</span>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setting-gemini-model">Gemini Model</label>
+          <select id="setting-gemini-model" class="form-select">
+            <option value="gemini-4-hydrogen" selected>gemini-4-hydrogen (Preporučen — Free Tier)</option>
+            <option value="gemini-4-argon">gemini-4-argon (Rezonovanje i kodiranje — Free Tier)</option>
+            <option value="gemini-4-neon">gemini-4-neon (Napredni zadaci, Paid tier)</option>
+            <option value="gemini-4-carbon">gemini-4-carbon (Najdublja analiza, Paid tier)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Ultra-brz Free Tier)</option>
+            <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Legacy brzi model)</option>
+            <option value="custom">Prilagođeni model (Custom ID)…</option>
+          </select>
+        </div>
+        <div id="group-gemini-custom" class="form-group" hidden>
+          <label class="form-label" for="setting-gemini-custom-model">Prilagođeni Gemini Model ID</label>
+          <input type="text" id="setting-gemini-custom-model" class="form-input" placeholder="npr. gemini-4-hydrogen">
+        </div>
+      </div>
+
+      <!-- Ollama Cloud Grupa -->
+      <div id="group-ollama-cloud" class="provider-group" hidden>
+        <div class="form-group">
+          <label class="form-label" for="setting-ollama-cloud-key">Ollama Cloud API Ključ</label>
+          <input type="password" id="setting-ollama-cloud-key" class="form-input" placeholder="OLLAMA_API_KEY...">
+          <span class="form-hint">Radi direktno na <code>https://ollama.com/v1</code> — ne koristi tvoj SSD, RAM ni CPU.</span>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setting-ollama-cloud-model">Ollama Cloud Model</label>
+          <div class="inline-field-row">
+            <input type="text" id="setting-ollama-cloud-model" class="form-input" list="ollama-cloud-models-list" placeholder="gemma4:31b, deepseek-v4.1-flash...">
+            <button type="button" id="btn-refresh-ollama-cloud-models" class="btn-secondary" title="Učitaj modele sa ollama.com/api/tags">🔄 Osveži</button>
+          </div>
+          <datalist id="ollama-cloud-models-list">
+            <option value="gemma4:31b"></option>
+            <option value="deepseek-v4.1-flash"></option>
+            <option value="minimax-m3"></option>
+            <option value="deepseek-v3.1:671b-cloud"></option>
+            <option value="gpt-oss:20b"></option>
+          </datalist>
+          <span id="ollama-cloud-models-status" class="form-hint"></span>
+        </div>
+      </div>
+
+      <!-- OpenAI / Ollama / Local Server Grupa -->
+      <div id="group-openai" class="provider-group" hidden>
+        <div class="form-group">
+          <label class="form-label" for="setting-openai-endpoint">Server Endpoint URL</label>
+          <input type="url" id="setting-openai-endpoint" class="form-input" placeholder="http://localhost:11434/v1 ili https://api.openai.com/v1">
+          <span class="form-hint">Za lokalni Ollama server uključite CORS: <code>OLLAMA_ORIGINS="chrome-extension://*"</code> (ili <code>*</code>).</span>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setting-openai-model">Naziv modela</label>
+          <div class="inline-field-row">
+            <input type="text" id="setting-openai-model" class="form-input" list="openai-models-list" placeholder="qwen2.5:latest, gemma2:latest, gpt-4o-mini...">
+            <button type="button" id="btn-refresh-openai-models" class="btn-secondary" title="Učitaj modele sa /api/tags ili /v1/models">🔄 Osveži</button>
+          </div>
+          <datalist id="openai-models-list"></datalist>
+          <span id="openai-models-status" class="form-hint"></span>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setting-openai-key">API Ključ / Token (opciono za lokalni server)</label>
+          <input type="password" id="setting-openai-key" class="form-input" placeholder="sk-... ili ostavite prazno za lokalni server">
+        </div>
+      </div>
+
+      <!-- Hugging Face Grupa -->
+      <div id="group-hf" class="provider-group" hidden>
+        <div class="form-group">
+          <label class="form-label" for="setting-hf-model">Hugging Face Model ID</label>
+          <input type="text" id="setting-hf-model" class="form-input" placeholder="google/gemma-2-2b-it">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="setting-hf-token">Hugging Face User Access Token</label>
+          <input type="password" id="setting-hf-token" class="form-input" placeholder="hf_...">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="setting-fallback-provider">Automatski rezervni provajder (Fallback na 429 / grešku mreže)</label>
+        <select id="setting-fallback-provider" class="form-select">
+          <option value="none" selected>Isključeno (prijavi grešku odmah)</option>
+          <option value="ollama_cloud">Ollama Cloud (https://ollama.com/v1)</option>
+          <option value="openai_compatible">OpenAI / Lokalni server</option>
+          <option value="window_ai">Chrome Built-in AI</option>
+          <option value="huggingface">Hugging Face Inference API</option>
+        </select>
+        <span class="form-hint">Ako glavni provajder vrati limit (429) ili timeout, zahtev se vidljivo prebacuje na izabranu rezervu.</span>
+      </div>
+
+      <div class="settings-actions">
+        <button type="button" id="btn-save-settings" class="btn-primary">Sačuvaj podešavanja</button>
+        <button type="button" id="btn-test-connection" class="btn-secondary">Testiraj konekciju</button>
+      </div>
+
+      <div id="connection-status" class="connection-status hidden" aria-live="polite"></div>
+    </div>
+  </div>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

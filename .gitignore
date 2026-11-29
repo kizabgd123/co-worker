@@ -1,0 +1,16 @@
+# Dependencies & caches
+node_modules/
+
+# Environment & credentials
+.env
+.env.*
+
+# Packaged extension artifacts & private keys
+*.crx
+*.pem
+*.zip
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
